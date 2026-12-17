@@ -64,10 +64,10 @@ function MetricsBar({ metrics }: { metrics: Metrics | null }) {
   }
 
   const stats = [
-    { label: "Total Runs",   value: metrics.total_runs.toLocaleString() },
-    { label: "Success Rate", value: `${(metrics.success_rate * 100).toFixed(1)}%` },
-    { label: "Avg Latency",  value: `${(metrics.avg_latency_ms / 1000).toFixed(1)}s` },
-    { label: "Total Cost",   value: `$${metrics.total_cost_usd.toFixed(2)}` },
+    { label: "Total Runs", value: metrics.total_runs.toLocaleString() },
+    { label: "Completion Rate", value: `${(metrics.success_rate * 100).toFixed(1)}%` },
+    { label: "Avg LLM Call Time", value: `${(metrics.avg_latency_ms / 1000).toFixed(1)}s` },
+    { label: "Est. Model Cost", value: `$${metrics.total_cost_usd.toFixed(2)}` },
   ];
 
   return (
@@ -606,13 +606,13 @@ export default function HomePage() {
                     ? "bg-yellow-900/50 border-yellow-700/60 text-yellow-300"
                     : "bg-red-900/50 border-red-700/60 text-red-300"
                 }`}>
-                  🧑‍⚖️ Quality score: {(run.quality_score * 100).toFixed(0)}%
+                  🧑‍⚖️ LLM judge score: {(run.quality_score * 100).toFixed(0)}%
                 </span>
               )}
               {run.quality_breakdown && (
                 <details className="w-full mt-1">
                   <summary className="text-xs text-gray-500 cursor-pointer hover:text-gray-300 transition-colors">
-                    View quality breakdown
+                    View judge scores by criterion
                   </summary>
                   <div className="mt-2 grid grid-cols-2 sm:grid-cols-5 gap-2">
                     {Object.entries(run.quality_breakdown).map(([dim, score]) => (

@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """
-Baseline comparison for eval.py.
+Single-prompt JSON checks for the examples in eval.py.
 
-Calls GPT-4o directly with a single prompt (no planning, no tools, no retries)
-and measures how well it handles the same 20 test cases used by the orchestrator.
+The prompt includes an input type hint. A check passes when the response
+matches that type and contains a nonempty action and summary. These checks
+do not evaluate the action's correctness or measure workflow completion.
 
-Outputs a side-by-side comparison table.
-
-Usage:
-    OPENAI_API_KEY=sk-... python scripts/eval_baseline.py
+Run with OPENAI_API_KEY set in the environment:
+    python scripts/eval_baseline.py
 """
 
 import os
@@ -67,7 +66,9 @@ def run_baseline() -> None:
     client = OpenAI(api_key=OPENAI_API_KEY)
     results = []
 
-    print(f"\nBaseline: {MODEL} single-shot — {len(EVAL_CASES)} test cases\n")
+    print(f"\nBaseline: {MODEL} single-shot — {len(EVAL_CASES)} test cases")
+    print("Checks: JSON with matching input type, nonempty action and summary.")
+    print("Fixed USD estimates per million tokens: $2.50 input, $10 output for any model.\n")
 
     for i, case in enumerate(EVAL_CASES):
         start = time.time()
@@ -123,26 +124,14 @@ def run_baseline() -> None:
     print(f"\n{'='*60}")
     print(f"  Baseline ({MODEL}) — Summary")
     print(f"{'='*60}")
-    print(f"  Success rate:    {success_rate:.0%} ({completed}/{total})")
-    print(f"  Avg latency:     {statistics.mean(latencies):.1f}s")
-    print(f"  p95 latency:     {sorted(latencies)[int(len(latencies)*0.95)-1]:.1f}s")
-    print(f"  Avg cost/task:   ${avg_cost:.5f}")
-    print(f"  Total cost:      ${total_cost:.4f}")
-    print("\n  Note: Baseline has no tool execution, retries, replanning,")
-    print("  human escalation, or semantic caching.")
+    print(f"  JSON checks passed:    {success_rate:.0%} ({completed}/{total})")
+    print(f"  Avg request time:      {statistics.mean(latencies):.1f}s")
+    print(f"  p95 request time:      {sorted(latencies)[int(len(latencies)*0.95)-1]:.1f}s")
+    print(f"  Est. cost per case:    ${avg_cost:.5f}")
+    print(f"  Est. total cost:       ${total_cost:.4f}")
+    print("\n  Errors count as failed checks with zero recorded cost.")
+    print("  Check results do not measure action quality or workflow completion.")
     print(f"{'='*60}\n")
-
-    print("\n  ── Side-by-side comparison (run eval.py for orchestrator numbers) ──\n")
-    print(f"  {'Metric':<30} {'Baseline':>12} {'Orchestrator':>14}")
-    print(f"  {'-'*30} {'-'*12} {'-'*14}")
-    print(f"  {'Success rate':<30} {success_rate:.0%}{'':<11} {'94–96%':>14}")
-    print(f"  {'Avg cost/task':<30} {f'${avg_cost:.5f}':<12} {'$0.00191':>14}")
-    print(f"  {'Avg latency':<30} {f'{statistics.mean(latencies):.1f}s':<12} {'6.9s':>14}")
-    print(f"  {'Tool execution':<30} {'None':<12} {'Yes (6 tools)':>14}")
-    print(f"  {'Retries on failure':<30} {'None':<12} {'Yes (3×)':>14}")
-    print(f"  {'Dynamic replanning':<30} {'No':<12} {'Yes':>14}")
-    print(f"  {'Human escalation':<30} {'No':<12} {'Yes':>14}")
-    print(f"  {'Semantic cache':<30} {'No':<12} {'Yes':>14}")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # AI Workflow Orchestrator
 
-A multi-agent LLM orchestration system for operational triage — classify → plan → execute → replan — with retries, dead-letter queues, semantic caching, LLM-as-judge evaluation, and full observability. Built for logs, support tickets, and email workflows.
+A multi-agent LLM system for triaging logs, support tickets, and emails. It classifies each input, builds a plan, and can revise that plan as tools return results. Retries, a dead-letter queue, and a human review queue handle different failure modes.
 
 **[▶ Live Demo](https://ai-workflow-orchestrator.vercel.app)** · [API Docs](http://ai-workflow-orch-prod-alb-851576625.us-east-1.elb.amazonaws.com/docs) · [Examples](examples/) · [Eval Harness](scripts/eval.py)
 
@@ -45,49 +45,31 @@ curl -X POST http://localhost:8000/workflows/submit \
 
 ## Problem
 
-Most "AI agent" projects are single-prompt pipelines with no error handling, no state, and no visibility into what happened when they fail. Real production systems need:
+A triage workflow needs a way to recover when a notification fails, a database lookup returns unexpected results, or the classifier is uncertain. The orchestrator supports these cases through the following features.
 
 - **Multi-step execution** with dependencies between steps
 - **Fault tolerance** — retries, fallbacks, dead-letter queues
 - **Observability** — per-run traces, token usage, cost tracking, distributed tracing
 - **Async, distributed execution** that scales across workers
-- **Structured agent outputs** — not fragile string parsing
+- **Structured agent outputs** with schema validation
 - **Human-in-the-loop** — confidence gates for low-certainty classifications
-
-This project is that system.
 
 ---
 
-## Benchmark
+## What the evaluation measures
 
-Results from `scripts/eval.py` (orchestrator) vs `scripts/eval_baseline.py` (baseline). Both scripts are in the repo — run them yourself against a live stack.
+Both scripts use the same 20 examples covering seven logs, seven emails, and six support tickets. Each answers a different question.
 
-| Metric | Single-shot GPT-4o | **Orchestrator** |
-|--------|-------------------|-----------------|
-| Task success rate | 68% | **95%** |
-| Cost per task | $0.0024 | **$0.0019** |
-| Avg latency | 2.1s | 6.9s |
-| Tool execution | None | Yes (6 tools) |
-| Retries on failure | None | Yes (3× tool + 3× worker) |
-| Dynamic replanning | No | **Yes** |
-| Human escalation | No | **Yes** (confidence gate) |
-| Semantic cache | No | **Yes** |
+| Script | What counts as a pass | What remains untested |
+|---|---|---|
+| [Workflow evaluation](scripts/eval.py) | The harness observes a `completed` status. | Whether the diagnosis was right or a notification reached its recipient. |
+| [Single-prompt baseline](scripts/eval_baseline.py) | The JSON response matches the supplied input type and includes a nonempty action and summary. | Whether the suggested action would resolve the incident. |
 
-**Methodology — what these numbers mean and how to reproduce them:**
+A workflow can complete after skipping a failed step. The baseline receives the input type as a hint. Comparing these pass rates would give a misleading picture of triage quality.
 
-- **Test set:** 20 cases (7 log / 7 email / 6 ticket) in `scripts/eval.py`. Cases were chosen to cover the three input types with a range of severities — not cherry-picked to favor the orchestrator. The same 20 cases are used for both baseline and orchestrator runs.
-- **Success definition (orchestrator):** a run reaches `completed` status within the timeout. This is objective — no human judging.
-- **Success definition (baseline):** `scripts/eval_baseline.py` asks GPT-4o to respond in JSON with `input_type`, `severity`, `summary`, `action`, and `confidence`. A response counts as "success" if it returns valid JSON with the correct `input_type` and a non-empty `action`. The bar is intentionally generous to the baseline.
-- **Baseline prompt:** a single system message describing the three task types and asking for structured JSON. No chain-of-thought, no tools, no retries. Full prompt is in `eval_baseline.py`.
-- **Cost calculation:** orchestrator cost comes from `GET /metrics` (sum of `estimated_cost_usd` across all LLM traces for the run). Baseline cost is calculated from OpenAI usage tokens using published gpt-4o pricing ($2.50/M input, $10/M output).
-- **Why the orchestrator costs less:** classification and planning run on `gpt-4o-mini` (~50× cheaper per token than `gpt-4o`). The executor uses `gpt-4o`, but only for reasoning-heavy steps. Single-shot baseline always uses `gpt-4o` for the full context.
-- **Known limitations of this benchmark:** 20 cases is a small sample. The baseline prompt may not represent the best possible single-shot approach. Results may vary with different OpenAI model versions. The orchestrator also has more moving parts that can fail (Redis, Celery, DB connectivity).
+The [previous local report](https://github.com/Yassinekraiem08/ai-workflow-orchestrator/blob/6bf8076298284db570b3b3295de3302de146e95d/README.md#L505-L522) recorded 19 of 20 workflows reaching `completed`. This is a historical completion count. The report does not include a per-case review of the actions taken.
 
-```bash
-# Reproduce it yourself
-python scripts/eval.py                                  # orchestrator (requires docker compose up)
-OPENAI_API_KEY=sk-... python scripts/eval_baseline.py  # baseline (OpenAI key only)
-```
+[Run both checks locally](#evaluation-harness) and inspect the individual cases.
 
 ---
 
@@ -144,10 +126,10 @@ PENDING → QUEUED → RUNNING → COMPLETED
 
 | Decision | Choice | Why |
 |---|---|---|
-| Agent outputs | OpenAI function calling (`tool_choice: required`) | Forces structured JSON — eliminates hallucinated/malformed output |
-| Multi-model routing | `gpt-4o-mini` for classify/plan, `gpt-4o` for execute | ~10× cost reduction on cheap inference; reserves strong model for reasoning-heavy steps |
+| Agent outputs | OpenAI function calling (`tool_choice: required`) | Gives each agent a structured response to validate |
+| Multi-model routing | `gpt-4o-mini` for classify/plan, `gpt-4o` for execute | Separates model selection for planning and execution |
 | Confidence gate | Classifier confidence < 0.65 → `needs_review` | Prevents low-certainty classifications from executing autonomously |
-| State store | Redis (hot) + Postgres (write-through) | Sub-ms status checks with full audit trail |
+| State store | Redis (hot) + Postgres (write-through) | Keeps current status in Redis and persists run history in Postgres |
 | Context passing | Shared `run_context` dict in Redis | Step N can reference any prior step's output |
 | Celery ↔ async | `asyncio.run()` in task body | Keeps core logic idiomatic async; `NullPool` prevents connection exhaustion |
 | Retry strategy | Tool (3×, exponential backoff) + Celery (3×, 30s) | Handles transient tool failures and full worker crashes independently |
@@ -157,13 +139,13 @@ PENDING → QUEUED → RUNNING → COMPLETED
 
 ## Examples
 
-Three realistic scenarios with full execution traces in [`examples/`](examples/):
+The [`examples/`](examples/) directory illustrates three workflows with step-by-step traces.
 
 | Scenario | Input | Route | Highlights |
 |----------|-------|-------|------------|
 | [Log incident](examples/log_incident/) | DB connection pool exhausted | `log_triage` | 5-step plan, **RePlannerAgent injects step** after log analysis reveals idle connections |
-| [Ticket escalation](examples/ticket_escalation/) | P1 checkout 503 | `ticket_escalation` | Matches previous incident in DB, fires PagerDuty + Slack |
-| [Email response](examples/email_response/) | Duplicate charge | `email_response` | Single-tool fast path, quality score 0.88 |
+| [Ticket escalation](examples/ticket_escalation/) | P1 checkout 503 | `ticket_escalation` | Looks up a sample incident and plans PagerDuty and Slack notifications |
+| [Email response](examples/email_response/) | Duplicate charge | `email_response` | Drafts a response for review |
 
 ---
 
@@ -230,7 +212,7 @@ app/
 │   ├── log_tool.py           Parse errors, extract severity
 │   ├── email_tool.py         Generate draft email response
 │   ├── webhook_tool.py       Send HTTP notification
-│   ├── database_tool.py      Query incident/service records
+│   ├── database_tool.py      Query sample incident/service records
 │   ├── slack_tool.py         Slack incoming webhook notifications
 │   └── pagerduty_tool.py     PagerDuty incident creation/acknowledgment
 ├── workers/
@@ -252,7 +234,8 @@ app/
     ├── exceptions.py         Typed exceptions per failure mode
     └── helpers.py            generate_run_id, utcnow, ms_since
 scripts/
-└── eval.py                   20-case evaluation harness (7 log / 7 email / 6 ticket)
+├── eval.py                   Poll workflow status for 20 triage examples
+└── eval_baseline.py          Check single-prompt JSON responses on the same inputs
 tests/                        82 tests — tools, agents, API, orchestrator, tasks, migrations, auth
 alembic/versions/             Schema migrations (initial + cost/user columns)
 grafana/                      Provisioned dashboards + Prometheus datasource
@@ -397,6 +380,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/metrics
 ```
 
+The values below illustrate the [metrics response](app/services/metrics_service.py). `success_rate` measures the share of all runs that completed. `avg_latency_ms` measures the mean duration of one LLM call. `total_cost_usd` sums the estimated model costs across all traces.
+
 ```json
 {
   "total_runs": 142,
@@ -502,34 +487,11 @@ pytest tests/ -v
 
 ---
 
-## Evaluation Results
-
-Results from running `scripts/eval.py` against a local Docker Compose stack (4 Celery workers, `gpt-4o-mini` for classify/plan, `gpt-4o` for execute):
-
-| Metric | Result |
-|---|---|
-| Total runs | 20 |
-| Success rate | **95%** (19/20) |
-| Avg latency | 6.9s |
-| p95 latency | 28.3s |
-
-| Input type | Runs | Success | Avg latency | p95 latency |
-|---|---|---|---|---|
-| email | 7 | **100%** | 2.9s | 2.1s |
-| log | 7 | **100%** | 11.6s | 28.3s |
-| ticket | 6 | **83%** | 6.1s | 2.0s |
-
-The single ticket failure was a transient OpenAI API error on a high-priority P1 case; retry via `POST /workflows/{id}/retry` recovers it in one attempt. Email triage is fastest because it routes to the `email_draft` tool only — no `log_analysis` round-trip. Log runs are slower due to multi-step plans (classify → analyze → query DB → notify → summarize, up to 5 LLM calls at `gpt-4o`).
-
----
-
 ## Evaluation Harness
 
-`scripts/eval.py` submits 20 curated inputs (7 log / 7 email / 6 ticket) against a running stack, polls each to completion, and reports:
+Install the Python dependencies with `pip install -r requirements.txt`. Start the local stack for the workflow check. The baseline calls the model directly and reads `OPENAI_API_KEY` from your shell. Both checks can incur API charges.
 
-- Overall success rate and latency (avg + p95)
-- Per-type breakdown (log / email / ticket)
-- Per-run status table with run IDs
+The workflow script prints the final status and run ID for each example, plus completion rates by input type. It submits the entire batch before polling one run at a time. The timer starts when polling begins for each run, so a workflow may have finished before its timer started.
 
 ```bash
 # Against local Docker stack
@@ -540,7 +502,12 @@ EVAL_HOST=http://my-host:8000 EVAL_API_KEY=my-key python scripts/eval.py
 
 # Shorter timeout for CI
 EVAL_TIMEOUT=60 python scripts/eval.py
+
+# Single-prompt JSON checks using OPENAI_API_KEY from the environment
+python scripts/eval_baseline.py
 ```
+
+**For a comparable benchmark**, score both outputs against the same expected action for each case. Measure elapsed time from submission through completion, group model usage by run ID, and record the model versions, cache settings, and retry counts. Publish the per-case results alongside any aggregate figures.
 
 ---
 
@@ -555,20 +522,18 @@ Redis handles the hot path (status checks, SSE streaming context). Postgres is t
 **`asyncio.run()` in Celery tasks**
 Celery Prefork workers are synchronous by default. Each task creates a fresh event loop via `asyncio.run()`, which means cached async clients (Redis, asyncpg) from a previous loop can't be reused. The worker uses `NullPool` for SQLAlchemy (a new connection per session) and resets the Redis client singleton before each task, eliminating the "Future attached to a different loop" class of errors entirely.
 
-**gpt-4o-mini for cheap agents**
-Classification and planning don't require heavy reasoning — they follow tight schemas with well-constrained outputs. Running those on `gpt-4o-mini` cuts per-run cost by roughly 10× compared to using `gpt-4o` everywhere, without a measurable quality drop on structured tasks.
+**Model routing**
+
+The default configuration uses `gpt-4o-mini` for classification and planning and `gpt-4o` for execution. To evaluate the tradeoff, run the same cases with the same model for both stages, then repeat with routing enabled. Compare token costs and review the actions each configuration recommends.
 
 ---
 
 ## Limitations
 
-These are real. Know them before you adopt this.
-
-- **Benchmark is 20 cases.** The eval set is small and domain-specific (ops triage). Don't generalize the numbers to arbitrary workflows without running your own eval.
-- **Latency is real.** Multi-step runs take 5–15s. For workflows where <2s response is required, this architecture is the wrong fit — use a single-shot approach.
-- **Cost depends on plan length.** A 5-step plan with `gpt-4o` executor calls is ~10× more expensive than a 1-step email response. Check `GET /metrics` per workflow type before scaling.
+- **Coverage.** The 20 examples exercise three triage workflows. Add representative cases from your own domain before making deployment decisions.
+- **Latency and cost.** Queue time, model calls, cache hits and retries vary by plan. The dashboard reports average LLM call duration and estimated aggregate model cost across runs.
 - **Replan loop is bounded, not unlimited.** Max replan depth is 2 by default (`MAX_REPLAN_DEPTH`). Deep chains of uncertainty are not handled — the orchestrator will complete with partial steps rather than loop indefinitely.
-- **Tool implementations are stubs.** The built-in tools (`log_analysis`, `email_draft`, `database_query`, etc.) return realistic LLM-generated outputs but don't integrate with real external systems by default. You wire in your own integrations.
+- **Tool behavior.** [Database lookups](app/tools/database_tool.py) use sample records and [email](app/tools/email_tool.py) stops at a draft. [Slack](app/tools/slack_tool.py) and [PagerDuty](app/tools/pagerduty_tool.py) can send real requests. The [webhook tool](app/tools/webhook_tool.py) can return a simulated success on an exception. Check for `response_body.status == "simulated"` before treating a notification as delivered.
 - **Confidence threshold needs domain tuning.** The default 0.65 threshold for human review is a starting point, not a universal value. Tune it for your classification distribution.
 - **No streaming output.** The SSE endpoint streams status changes and step events, but the final LLM output within a step is not token-streamed.
 - **Single-tenant by default.** `user_id` is tracked per run, but there's no tenant isolation at the queue or data layer. Multi-tenant deployments need additional work.
@@ -581,10 +546,10 @@ This comes up immediately. The honest answers:
 
 | Alternative | When it's better | When this is better |
 |-------------|-----------------|---------------------|
-| **Single-shot GPT-4o** | Fast, simple, <2s latency, disposable tasks | When you need retries, multi-step execution, tool calls, or audit trails |
+| **Single-shot GPT-4o** | When a single response is enough | When you need retries, multi-step execution, tool calls, or audit trails |
 | **LangChain / LangGraph** | Rich ecosystem, many integrations, graph-based flows | When you want async distributed workers, Celery priority queues, and Postgres/Redis persistence without framework lock-in |
 | **AutoGen / CrewAI** | Multi-agent conversation loops, collaborative agents | When you want a deterministic plan-then-execute model with explicit step records, not emergent agent dialogue |
-| **Temporal / Conductor** | Long-running durable workflows, enterprise scale, language-agnostic | When you don't need LLM agents at all, or when your orchestration complexity exceeds what a single-service system can handle |
+| **Temporal / Conductor** | When you need durable workflows across services and languages | When the scope is LLM-driven triage on a Python and Celery stack |
 | **Plain Celery tasks** | Maximum control, no LLM overhead, known inputs | When you need dynamic classification, LLM-generated plans, or mid-run replanning based on step outputs |
 
 The core reason to use this over the alternatives: you want **async distributed execution** + **LLM-driven planning** + **per-run cost/trace/step auditability** without pulling in a large framework or learning a new workflow DSL.
@@ -793,7 +758,7 @@ Contributions are welcome. The most valuable areas:
 | **New tools** | GitHub, Jira, Linear, OpsGenie, email-send, S3 integrations |
 | **Custom workflow types** | Add an example `workflows.yml` for your domain |
 | **Eval cases** | More diverse test cases in `scripts/eval.py` |
-| **Benchmark improvements** | Better quality scoring in `eval_baseline.py` |
+| **Benchmark improvements** | A shared scoring rubric and per-case results for both scripts |
 | **Bug reports** | Open an issue with your stack trace and run ID |
 
 **Quick contribution guide:**

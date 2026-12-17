@@ -4,38 +4,26 @@
 
 ---
 
-I built and open-sourced an AI workflow orchestrator that does what most agent demos won't tell you matters: handles failure.
+What should happen when an incident triage tool fails halfway through a run? I built an open-source workflow orchestrator to explore when to retry, adjust the plan, or ask a human for help.
 
-**What it does:**
+**How it works**
+
 - Classifies incoming work (logs, tickets, emails) with a confidence score
 - Plans a multi-step execution strategy
-- Calls real tools (PagerDuty, Slack, database, email, webhooks)
+- Parses logs, looks up sample incidents, and drafts email responses
 - Dynamically replans mid-run when a step reveals something unexpected
 - Routes low-confidence cases to a human review queue instead of guessing
-- Retries at the tool level (3× with backoff) AND at the worker level (3× via Celery)
-- Falls back gracefully when all retries fail
+- Retries individual tool calls separately from Celery tasks and records failed steps
 
-**The numbers from running `scripts/eval.py` on 20 test cases:**
+The evaluation uses 20 logs, emails, and support tickets. A run can finish even if a tool failed and the workflow skipped a step. That makes the step history as useful as the final status when debugging a run.
 
-| Metric | Single-shot GPT-4o | Orchestrator |
-|--------|-------------------|--------------|
-| Task success rate | 68% | 95% |
-| Cost per task | $0.0024 | $0.0019 |
-| Retries on failure | None | Yes (3× tool + 3× worker) |
-| Dynamic replanning | No | Yes |
-| Human escalation | No | Yes (confidence gate) |
+**Stack**
 
-The orchestrator actually costs *less* per task than calling GPT-4o directly — because classification and planning run on GPT-4o-mini, reserving the strong model only for reasoning-heavy execution steps.
+FastAPI · Celery · Redis · PostgreSQL · OpenTelemetry · Prometheus · Grafana · Docker Compose · AWS ECS Fargate
 
-**The full stack:**
-FastAPI · Celery · Redis · PostgreSQL · OpenTelemetry · Prometheus + Grafana · Docker Compose · AWS ECS Fargate
+[Demo](https://ai-workflow-orchestrator.vercel.app) · [GitHub](https://github.com/Yassinekraiem08/ai-workflow-orchestrator)
 
-**Try the live demo:** https://ai-workflow-orchestrator.vercel.app
-**GitHub:** https://github.com/Yassinekraiem08/ai-workflow-orchestrator
-
-Just shipped: custom workflow types via YAML config — add new incident types, routes, and tools without touching Python code.
-
-If you're building production AI systems and want to contribute or adapt it for your use case, issues and PRs are open.
+You can configure new routes in YAML and reuse existing tools. I’d welcome examples of incidents where you’d want a human to take over.
 
 #AI #MLEngineering #OpenSource #LLM #AgentSystems
 
@@ -43,58 +31,39 @@ If you're building production AI systems and want to contribute or adapt it for 
 
 ## Hacker News — Show HN
 
-**Title:** Show HN: AI that triages production incidents with retries, replanning, and human fallback
-
-**Body:**
+**Show HN: Open-source incident triage with retries, replanning, and human review**
 
 Hi HN,
 
-I built an open-source system for production incident triage — it analyzes logs, identifies likely root causes, and suggests next actions, escalating when uncertain. No API key needed for the demo.
+I built a workflow engine for logs, emails, and support tickets. The design question was how much of a triage plan should survive a failed step.
 
-**The problem:**
+Take a payment service returning HTTP 503 after a deploy. The classifier assigns a severity and confidence score. A low score sends the case to a human. Otherwise the planner can schedule log analysis, look up a similar incident, and propose an alert. The replanner can revise the remaining steps as results arrive.
 
-At 2am, when payment-svc is returning 503 for all EU-WEST-1 customers (~$12k/min impact), you don't want a chatbot that summarizes the ticket — you want something that reasons through the failure and tells you what to do.
+**Failure handling**
 
-**What it does:**
+- Tool failures → retry up to three times with exponential backoff → fallback agent → step SKIPPED
+- Failed tasks → Celery retries → dead-letter queue
+- Low confidence → human review before execution
 
-Submit a support ticket, log dump, or customer issue. The system:
-1. Classifies input type + severity with a confidence score
-2. Routes to the right tool chain (log analysis → DB query → webhook/PagerDuty/Slack)
-3. Executes each step, synthesizing findings as it goes
-4. Replans mid-run if a step reveals something unexpected
-5. Escalates to human review if classifier confidence is below threshold
+**Architecture**
 
-**Failure handling (this is the interesting part):**
-- Tool failures: 3× retry with exponential backoff → fallback agent → step SKIPPED
-- Worker crashes: 3× Celery retry → dead-letter queue
-- Low confidence: held for human review, not executed blindly
-
-**Architecture:**
 - FastAPI + Celery + Redis (async distributed execution, priority queues)
 - PostgreSQL (persistent run/step/cost/trace records)
-- OpenTelemetry → Jaeger, Prometheus + Grafana (deployed, not just configured)
-- AWS ECS Fargate (live, not localhost)
+- OpenTelemetry, Jaeger, Prometheus and Grafana for traces and metrics
+- Docker Compose for local development and AWS ECS Fargate deployment configuration
 - gpt-4o-mini for classify/plan/replan, gpt-4o for execution
 
-Model routing cuts per-task cost 21% vs calling gpt-4o for everything.
+**Evaluation**
 
-**Benchmark (methodology in the repo):**
-- 20 test cases: 7 log / 7 email / 6 ticket
-- 95% success rate vs 68% single-shot GPT-4o baseline
-- $0.0019/task vs $0.0024 baseline
-- Scripts to reproduce: `scripts/eval.py` and `scripts/eval_baseline.py`
+The repo includes 20 cases across seven logs, seven emails, and six support tickets. `scripts/eval.py` checks workflow completion. `scripts/eval_baseline.py` checks the input type and required text fields in a single JSON response. I’m interested in how to score whether the suggested action would actually resolve each case.
 
-**Limitations — not hiding them:**
-- Tool integrations are intelligent stubs (no real PagerDuty/Slack calls)
-- 20 eval cases is a small sample
-- 5–15s latency per run
-- Replan depth capped at 2
+**Limitations**
 
-**Why not LangGraph / AutoGen / Temporal?**
-Full comparison in the README. Short version: this is better when you want Celery distributed workers + per-run cost/trace/step audit trail + human escalation without framework lock-in.
+- Database queries use sample records. Email responses stay in draft form.
+- Slack and PagerDuty can send real requests. A webhook exception can produce a simulated success, so check the tool output before assuming an alert was delivered.
+- Replanning has a configurable depth limit.
 
-**Live demo (no API key needed):** https://ai-workflow-orchestrator.vercel.app
-**GitHub:** https://github.com/Yassinekraiem08/ai-workflow-orchestrator
+[Demo](https://ai-workflow-orchestrator.vercel.app) · [GitHub](https://github.com/Yassinekraiem08/ai-workflow-orchestrator)
 
 Would especially love feedback on the replanning loop, confidence thresholds, and how this would fit into real on-call workflows.
 
@@ -102,22 +71,19 @@ Would especially love feedback on the replanning loop, confidence thresholds, an
 
 ## Reddit (r/MachineLearning or r/LocalLLaMA)
 
-**Title:** I built a production-grade AI workflow orchestrator with replanning, human-in-the-loop escalation, and full observability — open source
+**I built an open-source incident triage engine with retries, replanning, and human review**
 
-Tired of "AI agent" demos that show one happy path and break on everything else. Built an orchestrator that handles the unhappy paths:
+The interesting part was deciding how to handle four situations.
 
-- Low-confidence classifier → human review queue (not autonomous execution)
+- Low classifier confidence → human review queue
 - Tool failure → 3× retry with backoff → graceful fallback
 - Unexpected step output → RePlannerAgent injects new steps mid-run
-- Worker crash → Celery retries → dead-letter queue
+- Failed task → Celery retries → dead-letter queue
 
-Stack: FastAPI, Celery, Redis, PostgreSQL, OpenTelemetry, Prometheus, GPT-4o + GPT-4o-mini routing, Docker Compose, AWS ECS.
+I used FastAPI, Celery, Redis, PostgreSQL, OpenTelemetry, Prometheus, GPT-4o and GPT-4o-mini. YAML routes let you combine existing tools for new workflows.
 
-95% success rate on 20 eval cases, $0.0019/task average cost (beats single-shot GPT-4o at $0.0024 due to model routing).
+The repo includes 20 triage examples. The harness records which workflows finish. I’d like to hear how others score the recommended action when several responses could be reasonable.
 
-YAML config just landed so you can add your own workflow types without touching Python.
-
-Live demo: https://ai-workflow-orchestrator.vercel.app
-Repo: https://github.com/Yassinekraiem08/ai-workflow-orchestrator
+[Demo](https://ai-workflow-orchestrator.vercel.app) · [GitHub](https://github.com/Yassinekraiem08/ai-workflow-orchestrator)
 
 Happy to discuss architecture tradeoffs.

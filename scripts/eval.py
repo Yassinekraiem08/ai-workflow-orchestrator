@@ -2,9 +2,9 @@
 """
 Evaluation harness for AI Workflow Orchestrator.
 
-Submits 20 curated inputs (7 log, 7 email, 6 ticket), polls until each run
-reaches a terminal status, then reports latency, cost, success rate, and
-classification accuracy as a markdown table.
+Submits 20 curated inputs (7 logs, 7 emails, 6 tickets) and polls each
+run in sequence. Reports status, completion rates, and time spent polling.
+The timer starts after submission, when polling begins for each run.
 
 Usage:
     # Run against local Docker stack
@@ -13,7 +13,7 @@ Usage:
     # Run against a custom host
     EVAL_HOST=http://my-host:8000 python scripts/eval.py
 
-    # Skip slow runs (CI mode)
+    # Shorten the polling timeout for CI
     EVAL_TIMEOUT=60 python scripts/eval.py
 
 Environment variables:
@@ -251,18 +251,22 @@ def print_results(results: list[RunResult]) -> None:
             by_type[t]["correct_class"] += 1
 
     print("\n" + "=" * 70)
-    print("  AI Workflow Orchestrator — Evaluation Results")
+    print("  AI Workflow Orchestrator — Workflow Completion")
     print("=" * 70)
     print(f"\n  Total runs:     {total}")
     print(f"  Completed:      {completed} ({success_rate:.0%})")
     print(f"  Failed:         {failed}")
     print(f"  Needs review:   {needs_review}")
     print(f"  Timed out:      {timeout}")
-    print(f"\n  Avg latency:    {avg_lat:.1f}s")
-    print(f"  p95 latency:    {p95_lat:.1f}s")
+    print("\n  Polling time for completed runs only (excludes time before polling).")
+    if latencies:
+        print(f"  Mean poll time: {avg_lat:.1f}s")
+        print(f"  Approx. p95:    {p95_lat:.1f}s")
+    else:
+        print("  No completed runs.")
 
     print("\n  ── By Input Type ──────────────────────────────────────")
-    print(f"  {'Type':<10} {'Runs':>5} {'Success':>8} {'Avg Lat':>10} {'p95 Lat':>10}")
+    print(f"  {'Type':<10} {'Runs':>5} {'Done %':>8} {'Mean poll':>10} {'~p95 poll':>10}")
     print(f"  {'-'*10} {'-'*5} {'-'*8} {'-'*10} {'-'*10}")
     for t, stats in sorted(by_type.items()):
         lats = stats["latencies"]
@@ -272,7 +276,7 @@ def print_results(results: list[RunResult]) -> None:
         print(f"  {t:<10} {stats['total']:>5} {sr:>8} {avg:>10} {p95:>10}")
 
     print("\n  ── Individual Runs ────────────────────────────────────")
-    print(f"  {'#':>3} {'Type':<8} {'Status':<14} {'Latency':>9}  {'Run ID'}")
+    print(f"  {'#':>3} {'Type':<8} {'Status':<14} {'Poll time':>9}  {'Run ID'}")
     print(f"  {'—'*3} {'—'*8} {'—'*14} {'—'*9}  {'—'*20}")
     for r in results:
         lat = f"{r.latency_s:.1f}s" if r.latency_s else "—"
@@ -283,7 +287,7 @@ def print_results(results: list[RunResult]) -> None:
 
 def main() -> None:
     print(f"\nEvaluating against {BASE_URL} — {len(EVAL_CASES)} test cases")
-    print(f"Per-run timeout: {TIMEOUT}s\n")
+    print(f"Polling timeout per run: {TIMEOUT}s\n")
 
     results: list[RunResult] = []
 
@@ -328,7 +332,7 @@ def main() -> None:
                 result.final_status = "error"
 
             icon = "✓" if result.final_status == "completed" else ("⚠" if result.final_status == "needs_review" else "✗")
-            print(f"  [{i+1:02d}/{len(EVAL_CASES)}] {icon} {result.input_type:<8} {result.final_status:<14} {result.latency_s:.1f}s")
+            print(f"  [{i+1:02d}/{len(EVAL_CASES)}] {icon} {result.input_type:<8} {result.final_status:<14} poll: {result.latency_s:.1f}s")
             results.append(result)
 
     print_results(results)
