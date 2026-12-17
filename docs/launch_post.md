@@ -41,7 +41,7 @@ Take a payment service returning HTTP 503 after a deploy. The classifier assigns
 
 **Failure handling**
 
-- Tool failures → retry up to three times with exponential backoff → fallback agent → step SKIPPED
+- Tool exceptions can trigger up to three attempts with backoff before the fallback agent handles the step.
 - Failed tasks → Celery retries → dead-letter queue
 - Low confidence → human review before execution
 
@@ -76,7 +76,7 @@ Would especially love feedback on the replanning loop, confidence thresholds, an
 The interesting part was deciding how to handle four situations.
 
 - Low classifier confidence → human review queue
-- Tool failure → 3× retry with backoff → graceful fallback
+- Tool exceptions can trigger up to three attempts with backoff.
 - Unexpected step output → RePlannerAgent injects new steps mid-run
 - Failed task → Celery retries → dead-letter queue
 

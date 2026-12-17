@@ -1,36 +1,15 @@
-# Examples
+# Reading a workflow trace
 
-Three realistic scenarios showing the full orchestrator trace: classification → planning → execution → (optional replan) → output.
+Start with a request, then compare the final summary with the steps that produced it. These JSON files illustrate possible runs. A new model call can choose different tools or wording.
 
-Each folder contains:
-- `input.json` — what you'd POST to `/workflows/submit`
-- `trace.json` — the full run trace (steps, outputs, LLM calls, cost)
+| Scenario | Request | Trace | What to check |
+| --- | --- | --- | --- |
+| Database connection pool exhaustion | [Input](log_incident/input.json) | [Steps](log_incident/trace.json) | Where did the worker revise its plan? |
+| Checkout returning HTTP 503 | [Input](ticket_escalation/input.json) | [Steps](ticket_escalation/trace.json) | Which notifications did the plan ask for, and what would establish delivery? |
+| Duplicate charge | [Input](email_response/input.json) | [Steps](email_response/trace.json) | The draft promises a refund. The email tool has no payment integration. |
 
-## Scenarios
+## Run a case
 
-| Folder | Input type | Route | Key feature shown |
-|--------|-----------|-------|-------------------|
-| [`log_incident/`](log_incident/) | log | `log_triage` | Multi-step plan + dynamic replan |
-| [`ticket_escalation/`](ticket_escalation/) | ticket | `ticket_escalation` | Human-in-the-loop escalation |
-| [`email_response/`](email_response/) | email | `email_response` | Fast single-tool execution + quality score |
+Follow the [local setup](../README.md#run-locally) and substitute the desired input file in the submission command. Run it from the repository root.
 
-## Run an example
-
-```bash
-# Start the stack
-docker compose up
-
-# Get a token
-TOKEN=$(curl -s -X POST http://localhost:8000/auth/token \
-  -H "X-API-Key: dev-key-changeme" | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
-
-# Submit the example
-curl -X POST http://localhost:8000/workflows/submit \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d @examples/log_incident/input.json
-
-# Watch the live trace
-curl -N -H "Authorization: Bearer $TOKEN" \
-  http://localhost:8000/workflows/<run_id>/stream
-```
+Use a test environment. The [incident database](../app/tools/database_tool.py) uses sample records. The [email tool](../app/tools/email_tool.py) produces a draft. Slack, PagerDuty and webhook actions can reach external services. Check [tool behavior](../docs/reference.md#limitations) before replaying an incident.
