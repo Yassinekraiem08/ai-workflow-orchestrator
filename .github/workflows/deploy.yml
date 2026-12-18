@@ -1,4 +1,4 @@
-# Continuous deployment to AWS ECS on every push to main.
+# Deploy to AWS ECS manually from the main branch.
 #
 # Required GitHub secrets:
 #   AWS_ROLE_ARN      — ARN of the IAM role configured for OIDC federation
@@ -12,9 +12,7 @@
 name: Deploy to ECS
 
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
 
 permissions:
   id-token: write   # Required for OIDC token exchange
@@ -27,6 +25,7 @@ env:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     name: Build, push, and deploy
     runs-on: ubuntu-latest
 

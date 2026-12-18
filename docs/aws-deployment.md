@@ -6,7 +6,7 @@ These notes describe the earlier two-service setup for the AI Workflow Orchestra
 on AWS and its GitHub Actions integration.
 
 The infrastructure is entirely managed by Terraform and lives in the `terraform/`
-directory. There are no click-ops steps.
+directory.
 
 ---
 
@@ -189,7 +189,7 @@ Navigate to **Settings → Secrets and variables → Actions** and add:
 | `AWS_REGION` | `us-east-1` |
 | `ECR_REPOSITORY` | `ai-workflow-orchestrator` |
 
-Push to `main` to trigger the first automated deployment.
+ECS deployment is manual. After checking the dispatcher, migrations and AWS role, open **Actions → Deploy to ECS → Run workflow**, select `main` and run the workflow. Only `main` can run the deployment job. Pushes still trigger CI and the Vercel demo deployment.
 
 ---
 
