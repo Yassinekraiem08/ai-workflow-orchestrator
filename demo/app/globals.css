@@ -1,11 +1,1 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-* {
-  scrollbar-width: thin;
-  scrollbar-color: #374151 transparent;
-}
-::-webkit-scrollbar { width: 6px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #374151; border-radius: 3px; }
+*{box-sizing:border-box}body{margin:0;background:#f7f8fa;font:14px/1.5 'Inter Variable',Arial,sans-serif;color:#182335}button{cursor:pointer;font:inherit}button.primary,button.secondary{padding:10px 16px;background:#344ede;color:white;border:0;border-radius:8px}.wrap{width:min(1160px,93%);margin:0 auto}.evaluation{max-width:850px;padding:72px 0}.evaluation details,.evaluation .row{margin:24px 0}.evaluation pre{white-space:pre-wrap;overflow-wrap:anywhere}.evalrow{border-top:1px solid #dadfe7;padding:10px 0}.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}a{color:#344ede}
