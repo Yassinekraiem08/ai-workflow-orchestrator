@@ -1,7 +1,6 @@
 /** @type {import('next').NextConfig} */
 module.exports = {
   poweredByHeader: false,
-  env: { NEXT_PUBLIC_EVAL_INTERVAL: process.env.VERCEL_ENV === "preview" ? "3200" : "13000" },
   agentRules: false,
   experimental: { agentUpgrade: false },
   devIndicators: false,

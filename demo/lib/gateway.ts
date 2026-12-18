@@ -62,7 +62,7 @@ const unavailable = () => reply(503, { error: "AI planning is unavailable. Try a
 const busy = () => reply(429, { error: "Too many requests. Try again in a minute." });
 
 // This bounds requests per warm function instance, not across deployments.
-function limiter(now: () => number, perClient: number) {
+function limiter(now: () => number) {
   const counts = new Map<string, number>();
   let reset = 0;
   let total = 0;
@@ -74,7 +74,7 @@ function limiter(now: () => number, perClient: number) {
       total = 0;
     }
     const count = counts.get(ip) ?? 0;
-    if (count >= perClient || total >= 30) return false;
+    if (count >= 5 || total >= 30) return false;
     counts.set(ip, count + 1);
     total++;
     return true;
@@ -109,11 +109,10 @@ type Dependencies = {
   getToken: () => Promise<string>;
   fetchImpl?: typeof fetch;
   now?: () => number;
-  perClient?: number;
 };
 
-export function createPlanner({ getToken, fetchImpl = fetch, now = Date.now, perClient = 5 }: Dependencies) {
-  const allow = limiter(now, perClient);
+export function createPlanner({ getToken, fetchImpl = fetch, now = Date.now }: Dependencies) {
+  const allow = limiter(now);
   return async (request: Request) => {
     const headers = request.headers;
     const origin = headers.get("origin");

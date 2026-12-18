@@ -9,7 +9,7 @@ import { grade, summarize, type Observation } from "../../lib/score";
 export default function Evaluate() {
   const [blind, setBlind] = useState(false);
   const suite = blind ? holdout : development;
-  const interval = Number(process.env.NEXT_PUBLIC_EVAL_INTERVAL || 13000);
+  const interval = 13000;
   const [rows, setRows] = useState<Observation[]>([]);
   const [running, setRunning] = useState(false);
   const stopped = useRef(true);
@@ -37,7 +37,7 @@ export default function Evaluate() {
       const row: Observation = { id: item.id, status: 0, durationMs: 0 };
       try {
         const res = await fetch(
-          interval < 13000 ? "/api/evaluate" : "/api/plan",
+          "/api/plan",
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -59,7 +59,7 @@ export default function Evaluate() {
       setRows(results.slice());
       if (results.length < suite.length && !stopped.current) {
         await new Promise((resolve) =>
-          setTimeout(resolve, Math.max(0, interval - row.durationMs)),
+          setTimeout(resolve, row.status === 429 ? 60000 : Math.max(0, interval - row.durationMs)),
         );
       }
     }
