@@ -2,7 +2,13 @@
 
 When a receiver stops responding, a retry can send a second alert. The [original webhook](https://github.com/Yassinekraiem08/ai-workflow-orchestrator/blob/3a35f4e5ade668e5b335488789103f9c5048032f/app/tools/webhook_tool.py#L63-L75) treated a read timeout as a [simulated HTTP 200](baseline.json). The [same probe](timeout_probe.py) now returns `success=false`, delivery `unknown` and no status code. The receiver may already have acted.
 
-## What passed
+## Additional experiments
+
+- [200 more fault cases and 10,000 same-action replays](reliability/) test retry budgets, simultaneous requests and ambiguous receipts.
+- [Four process crashes](crash/) exercise publication, abandoned workers and an interrupted webhook.
+- [Queue throughput](../load_tests/) and [model triage](triage/) use separate workloads. Neither contributes to the delivery pass counts.
+
+## Original 50 cases
 
 [50 fixed scenarios](cases.json) · [Recorded run](results.json) · [Scorer](run.py)
 

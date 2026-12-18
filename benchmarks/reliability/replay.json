@@ -1,0 +1,57 @@
+{
+  "suite": "postgres-replay-v1",
+  "passed": true,
+  "postgres": "16.2",
+  "python": "3.12.16",
+  "transport": "httpx.MockTransport",
+  "backend_pids_at_warmup": 20,
+  "replays_per_burst": 20,
+  "bursts_per_key": 5,
+  "elapsed_seconds": 26.472,
+  "summary": {
+    "duplicate_sends": 0,
+    "incorrect_originals": 0,
+    "incorrect_receipts": 0,
+    "in_flight_replays": 2000,
+    "in_flight_correct": 2000,
+    "settled_replays": 8000,
+    "settled_correct": 8000,
+    "originals": 100,
+    "mock_http_requests": 100,
+    "receipts": 100,
+    "replays": 10000,
+    "correct_suppressions": 10000
+  },
+  "by_original_outcome": {
+    "accepted": {
+      "in_flight_replays": 1000,
+      "in_flight_correct": 1000,
+      "settled_replays": 4000,
+      "settled_correct": 4000,
+      "originals": 50,
+      "mock_http_requests": 50,
+      "duplicate_sends": 0,
+      "receipts": 50
+    },
+    "rejected": {
+      "in_flight_replays": 500,
+      "in_flight_correct": 500,
+      "settled_replays": 2000,
+      "settled_correct": 2000,
+      "originals": 25,
+      "mock_http_requests": 25,
+      "duplicate_sends": 0,
+      "receipts": 25
+    },
+    "unknown": {
+      "in_flight_replays": 500,
+      "in_flight_correct": 500,
+      "settled_replays": 2000,
+      "settled_correct": 2000,
+      "originals": 25,
+      "mock_http_requests": 25,
+      "duplicate_sends": 0,
+      "receipts": 25
+    }
+  }
+}

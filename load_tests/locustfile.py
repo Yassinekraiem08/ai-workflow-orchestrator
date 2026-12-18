@@ -1,5 +1,8 @@
 """
-Locust load test scenarios for AI Workflow Orchestrator.
+Exploratory HTTP traffic for an isolated local API.
+
+Real workers may incur provider charges. This mixed workload measures HTTP
+requests only. Use scale.py to count unique jobs and measure queue drain.
 
 Three user classes model distinct traffic profiles:
 
@@ -13,9 +16,9 @@ Three user classes model distinct traffic profiles:
     queue and measures submission throughput + p95 latency.
 
   WorkflowLifecycleUser (weight=2)
-    Submits workflows and polls status until completion. Separately weighted
+    Submits workflows and samples the status of pending runs. Separately weighted
     tasks (submit:poll = 1:3) reflect realistic polling behaviour and exercise
-    the GET /workflows/{run_id} path, which reads from both Postgres and Redis.
+    the GET /workflows/{run_id} path, which reads from PostgreSQL.
 
 Usage:
   Interactive UI (opens http://localhost:8089):
@@ -63,7 +66,7 @@ _TICKET_INPUTS = [
     "P3 — Batch job stuck in RUNNING for 3 hours, no progress",
 ]
 
-_TERMINAL_STATUSES = {"completed", "failed", "dead_letter"}
+_STOP_POLLING = {"completed", "failed", "dead_letter", "needs_review", "safety_blocked"}
 
 
 # ---------------------------------------------------------------------------
@@ -125,7 +128,7 @@ class WorkflowSubmitUser(_AuthMixin, HttpUser):
     Validates:
     - POST /workflows/submit returns 202 consistently under concurrent load
     - Auth layer handles many simultaneous Bearer tokens without degradation
-    - p95 submission latency stays under 200 ms (pure API overhead, no LLM)
+    - Successful responses include a run identifier
     """
 
     weight = 3
@@ -155,7 +158,10 @@ class WorkflowSubmitUser(_AuthMixin, HttpUser):
             name=f"/workflows/submit [{input_type}]",
         ) as resp:
             if resp.status_code == 202:
-                resp.success()
+                if resp.json().get("run_id"):
+                    resp.success()
+                else:
+                    resp.failure("Accepted response has no run ID")
             elif resp.status_code == 401:
                 resp.failure("Auth rejected — check LOCUST_API_KEY")
                 self._fetch_token()  # token may have expired; refresh
@@ -166,13 +172,9 @@ class WorkflowSubmitUser(_AuthMixin, HttpUser):
 class WorkflowLifecycleUser(_AuthMixin, HttpUser):
     """
     Submits workflows, accumulates run IDs, then polls each until it reaches
-    a terminal status.  Submit:poll task weight is 1:3, mirroring a real
-    consumer that checks status more often than it creates new runs.
-
-    Validates:
-    - End-to-end latency from submit → completed (exercises Celery workers)
-    - GET /workflows/{run_id} latency + Postgres/Redis read path under load
-    - No run IDs are lost or duplicated under concurrent access
+    terminal or paused state. A 1:3 task ratio favors polling. Some jobs may
+    remain unobserved when the test ends. A successful poll means the API
+    returned the requested record, even if the workflow failed.
     """
 
     weight = 2
@@ -196,9 +198,11 @@ class WorkflowLifecycleUser(_AuthMixin, HttpUser):
         ) as resp:
             if resp.status_code == 202:
                 run_id = resp.json().get("run_id")
-                if run_id:
+                if not run_id or run_id in self.pending_runs:
+                    resp.failure("Missing or repeated pending run ID")
+                else:
                     self.pending_runs.append(run_id)
-                resp.success()
+                    resp.success()
             elif resp.status_code == 401:
                 resp.failure("Auth rejected")
                 self._fetch_token()
@@ -219,9 +223,11 @@ class WorkflowLifecycleUser(_AuthMixin, HttpUser):
             name="/workflows/{run_id} [poll]",
         ) as resp:
             if resp.status_code == 200:
-                status = resp.json().get("status", "")
-                if status in _TERMINAL_STATUSES:
-                    # Run is done — remove from polling queue
+                data = resp.json()
+                if data.get("run_id") != run_id or not data.get("status"):
+                    resp.failure("Unexpected run ID or missing status")
+                    return
+                if data["status"] in _STOP_POLLING:
                     self.pending_runs.remove(run_id)
                 resp.success()
             elif resp.status_code == 401:

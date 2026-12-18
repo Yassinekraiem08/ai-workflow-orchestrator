@@ -1,0 +1,63 @@
+{
+  "suite": "fault-matrix-v1",
+  "cases_sha256": "69c99c361a3f11c672411da883594d09f5fbffe1bab19722cb752e3b44246caa",
+  "python": "3.12.16",
+  "sqlite": "3.55.0",
+  "transport": "httpx.MockTransport",
+  "inference_calls": 0,
+  "summary": {
+    "passed": 200,
+    "total": 200,
+    "mock_http_attempts": 302
+  },
+  "groups": {
+    "ack": {
+      "passed": 14,
+      "total": 14,
+      "mock_http_attempts": 14
+    },
+    "approval": {
+      "passed": 36,
+      "total": 36,
+      "mock_http_attempts": 12
+    },
+    "budget": {
+      "passed": 48,
+      "total": 48,
+      "mock_http_attempts": 144
+    },
+    "http": {
+      "passed": 30,
+      "total": 30,
+      "mock_http_attempts": 60
+    },
+    "uncertain": {
+      "passed": 36,
+      "total": 36,
+      "mock_http_attempts": 72
+    },
+    "validation": {
+      "passed": 36,
+      "total": 36,
+      "mock_http_attempts": 0
+    }
+  },
+  "profiles": {
+    "post": 31,
+    "get": 31,
+    "slack": 38,
+    "trigger": 38,
+    "acknowledge": 31,
+    "resolve": 31
+  },
+  "expected": {
+    "not_sent": 66,
+    "accepted": 21,
+    "unknown": 36,
+    "rejected": 41,
+    "needs_review": 18,
+    "failed": 12,
+    "completed": 6
+  },
+  "failures": {}
+}

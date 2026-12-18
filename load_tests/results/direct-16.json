@@ -1,0 +1,97 @@
+{
+  "setup": {
+    "mode": "direct",
+    "source_sha256": "4a02af57c9dd4f0abb31b88058244e6f0e682bcf37a4df6cd5bc47f4b470a024",
+    "jobs": 1000,
+    "clients": 100,
+    "workers": 16,
+    "observed_workers": 16,
+    "api_workers": 2,
+    "python": "3.12.16",
+    "system": "Linux",
+    "machine": "x86_64",
+    "cpu_count": 9,
+    "celery": "5.4.0",
+    "redis_py": "6.4.0",
+    "postgres": "16.2",
+    "redis": "6.2.14"
+  },
+  "summary": {
+    "peak_in_flight": 100,
+    "http": {
+      "202": 1000
+    },
+    "accepted_unique": 1000,
+    "statuses": {
+      "completed": 1000
+    },
+    "outbox_states": {},
+    "completed_accepted": 1000,
+    "missing_completions": 0,
+    "unexpected_runs": 0,
+    "duplicate_run_ids": 0,
+    "duplicate_executions": 0,
+    "executions": 1000,
+    "wrong_output": 0,
+    "peak_queued": 63,
+    "peak_broker_depth": 69,
+    "api": {
+      "p50_ms": 783.263,
+      "p95_ms": 3567.256,
+      "p99_ms": 5163.448
+    },
+    "submit_to_fixture_start": {
+      "p50_ms": 805.429,
+      "p95_ms": 3694.149,
+      "p99_ms": 4837.253
+    },
+    "submit_to_result": {
+      "p50_ms": 936.092,
+      "p95_ms": 3745.191,
+      "p99_ms": 4932.089
+    },
+    "submit_s": 11.772,
+    "total_s": 11.832,
+    "drain_s": 0.06,
+    "accepted_per_s": 84.95,
+    "completed_per_s": 84.51,
+    "passed": true
+  },
+  "samples": [
+    {"s": 0.055, "responses": 0, "completed": 0, "queued": 0, "broker_depth": 0, "pending_outbox": 0, "unacked": 0, "api_p95_ms": null},
+    {"s": 0.307, "responses": 0, "completed": 0, "queued": 0, "broker_depth": 0, "pending_outbox": 0, "unacked": 0, "api_p95_ms": null},
+    {"s": 0.558, "responses": 0, "completed": 0, "queued": 0, "broker_depth": 0, "pending_outbox": 0, "unacked": 0, "api_p95_ms": null},
+    {"s": 0.817, "responses": 11, "completed": 1, "queued": 14, "broker_depth": 0, "pending_outbox": 0, "unacked": 13, "api_p95_ms": 801.281},
+    {"s": 1.085, "responses": 31, "completed": 17, "queued": 16, "broker_depth": 0, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 1045.229},
+    {"s": 1.488, "responses": 85, "completed": 53, "queued": 32, "broker_depth": 23, "pending_outbox": 0, "unacked": 10, "api_p95_ms": 1474.752},
+    {"s": 1.743, "responses": 87, "completed": 73, "queued": 15, "broker_depth": 0, "pending_outbox": 0, "unacked": 15, "api_p95_ms": 507.28},
+    {"s": 2.09, "responses": 102, "completed": 89, "queued": 13, "broker_depth": 1, "pending_outbox": 0, "unacked": 15, "api_p95_ms": 2054.977},
+    {"s": 2.493, "responses": 149, "completed": 123, "queued": 30, "broker_depth": 14, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 2236.149},
+    {"s": 2.908, "responses": 204, "completed": 170, "queued": 36, "broker_depth": 21, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 2572.987},
+    {"s": 3.354, "responses": 254, "completed": 213, "queued": 41, "broker_depth": 26, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 588.684},
+    {"s": 3.717, "responses": 294, "completed": 264, "queued": 35, "broker_depth": 17, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 575.447},
+    {"s": 4.009, "responses": 302, "completed": 303, "queued": 2, "broker_depth": 0, "pending_outbox": 0, "unacked": 2, "api_p95_ms": 723.825},
+    {"s": 5.3, "responses": 408, "completed": 328, "queued": 45, "broker_depth": 69, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 5163.448},
+    {"s": 5.697, "responses": 466, "completed": 466, "queued": 0, "broker_depth": 0, "pending_outbox": 0, "unacked": 0, "api_p95_ms": 5364.991},
+    {"s": 5.951, "responses": 466, "completed": 467, "queued": 7, "broker_depth": 0, "pending_outbox": 0, "unacked": 4, "api_p95_ms": null},
+    {"s": 7.534, "responses": 597, "completed": 514, "queued": 62, "broker_depth": 22, "pending_outbox": 0, "unacked": 15, "api_p95_ms": 1884.589},
+    {"s": 7.787, "responses": 627, "completed": 627, "queued": 5, "broker_depth": 0, "pending_outbox": 0, "unacked": 1, "api_p95_ms": 1257.749},
+    {"s": 8.054, "responses": 638, "completed": 640, "queued": 7, "broker_depth": 0, "pending_outbox": 0, "unacked": 5, "api_p95_ms": 1524.718},
+    {"s": 8.32, "responses": 666, "completed": 660, "queued": 21, "broker_depth": 6, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 1683.421},
+    {"s": 8.599, "responses": 694, "completed": 684, "queued": 22, "broker_depth": 4, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 1855.401},
+    {"s": 8.854, "responses": 722, "completed": 707, "queued": 31, "broker_depth": 12, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 2133.847},
+    {"s": 9.108, "responses": 734, "completed": 730, "queued": 28, "broker_depth": 8, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 2437.541},
+    {"s": 9.36, "responses": 769, "completed": 756, "queued": 33, "broker_depth": 15, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 1836.799},
+    {"s": 9.62, "responses": 797, "completed": 779, "queued": 30, "broker_depth": 14, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 2094.165},
+    {"s": 9.879, "responses": 828, "completed": 805, "queued": 38, "broker_depth": 18, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 2074.652},
+    {"s": 10.132, "responses": 855, "completed": 830, "queued": 38, "broker_depth": 21, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 2473.317},
+    {"s": 10.393, "responses": 882, "completed": 848, "queued": 49, "broker_depth": 32, "pending_outbox": 0, "unacked": 15, "api_p95_ms": 2761.897},
+    {"s": 10.645, "responses": 901, "completed": 868, "queued": 50, "broker_depth": 31, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 2745.945},
+    {"s": 10.902, "responses": 940, "completed": 896, "queued": 63, "broker_depth": 38, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 2530.176},
+    {"s": 11.161, "responses": 964, "completed": 921, "queued": 50, "broker_depth": 33, "pending_outbox": 0, "unacked": 16, "api_p95_ms": 3567.256},
+    {"s": 11.423, "responses": 972, "completed": 954, "queued": 28, "broker_depth": 8, "pending_outbox": 0, "unacked": 15, "api_p95_ms": 3602.689},
+    {"s": 11.676, "responses": 986, "completed": 987, "queued": 4, "broker_depth": 0, "pending_outbox": 0, "unacked": 4, "api_p95_ms": 3948.561},
+    {"s": 11.928, "responses": 1000, "completed": 1000, "queued": 0, "broker_depth": 0, "pending_outbox": 0, "unacked": 0, "api_p95_ms": 2491.28},
+    {"s": 12.179, "responses": 1000, "completed": 1000, "queued": 0, "broker_depth": 0, "pending_outbox": 0, "unacked": 0, "api_p95_ms": null}
+  ]
+}

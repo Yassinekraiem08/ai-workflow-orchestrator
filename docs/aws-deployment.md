@@ -1,7 +1,9 @@
 # AWS Deployment Guide
 
-This document covers every step required to get the AI Workflow Orchestrator
-running on AWS and to keep it there with automated deployments from GitHub Actions.
+> **Legacy ECS setup.** The checked-in deployment workflow updates only the API and worker. The current service also requires a dispatcher. Before deploying, [drain old messages and migrate the database](reference.md#api), provision a supervised `python -m app.workers.dispatcher` process with PostgreSQL and Redis access, and include it in future rollouts. Confirm the OIDC subject matches the repository and branch. These instructions do not establish that an AWS environment is running. The public [sandbox](https://ai-workflow-orchestrator.vercel.app/) runs separately on Vercel.
+
+These notes describe the earlier two-service setup for the AI Workflow Orchestrator
+on AWS and its GitHub Actions integration.
 
 The infrastructure is entirely managed by Terraform and lives in the `terraform/`
 directory. There are no click-ops steps.
@@ -147,7 +149,7 @@ Create a file named `trust-policy.json`:
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com"
         },
         "StringLike": {
-          "token.actions.githubusercontent.com:sub": "repo:YOUR_GITHUB_ORG/AI_Workflow_Orchestrator:ref:refs/heads/main"
+          "token.actions.githubusercontent.com:sub": "repo:YOUR_GITHUB_ORG/ai-workflow-orchestrator:ref:refs/heads/main"
         }
       }
     }

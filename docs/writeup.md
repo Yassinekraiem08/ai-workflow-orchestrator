@@ -1,29 +1,26 @@
-# Why the second Celery task failed
+# Keeping a job alive across restarts
 
-[Project overview](../README.md) · [Runtime reference](reference.md)
+[Project overview](../README.md) · [Recovery guide](reference.md#recovery) · [Crash experiments](../benchmarks/crash/)
 
-The first workflow ran fine. On the second, a worker could fail with `Future attached to a different loop`. The sequence mattered more than the contents of the ticket.
+A worker used to call `asyncio.run()` for every job. The first job could succeed and the second could fail with `Future attached to a different loop`. Celery reused the same process, while cached connections still belonged to the previous event loop.
 
-## What outlived the loop
+The first fix discarded cached clients and opened a fresh database connection per session. The current [worker](../app/workers/tasks.py) keeps one `asyncio.Runner` per prefork child. Each job gets a fresh context on that loop. The [process initialization hook](../app/workers/celery_app.py) builds a child-local database pool, and the shutdown hook disposes it before closing the loop. The orchestrator resolves the session factory from the module at runtime so it uses the replacement pool.
 
-Celery reuses a prefork worker process across tasks. Each [task](../app/workers/tasks.py) calls `asyncio.run()`, which creates a new event loop and closes it when the coroutine returns. A client cached at module scope can survive that loop and try to use the old connection on the next task.
+## What if a process stops?
 
-| Resource | What changed |
-| --- | --- |
-| [Workflow Redis client](../app/core/state_manager.py) | Reset the cached client before entering the next loop. |
-| [OpenAI client](../app/services/llm_service.py) | Reset the model client so its HTTP transport starts in the current loop. |
-| [SQLAlchemy engine](../app/workers/celery_app.py) | Build the worker engine with `NullPool` so each session releases its connection. |
+A run ID is useful only if a worker can find the job. Previously the API saved the run and then called the broker. A crash between those operations left a queued run with no corresponding message.
 
-The database fix had a second wrinkle. Importing `AsyncSessionFactory` directly captured the factory before the worker initialization hook replaced it. The [orchestrator](../app/core/orchestrator.py) now reads the factory from the session module when a run starts.
+1. The API now writes the run and its [dispatch record](../app/services/outbox.py) in the same PostgreSQL transaction. The same rule covers approvals and manual retries.
+2. A dispatcher locks a batch of due records with `FOR UPDATE SKIP LOCKED`, reserves them and commits. It publishes only job IDs to Celery. A broker failure or dispatcher crash leaves enough information in PostgreSQL to retry.
+3. A worker claims a published record with a conditional update and a unique lease token. The workflow checks the token and expiry before committing its changes. The final status and dispatch completion commit together.
+4. The dispatcher can requeue an abandoned planning job. It stops an interrupted approved notification for manual reconciliation. Repeating an approved action with the same run, destination and arguments reuses the previous receipt.
 
-## What survives a review
+In the [post-publish crash](../benchmarks/crash/results.json), the broker delivered two messages. One worker ran the job and the other ignored it. In the worker crash experiment, classification ran twice. The workflow stored one tool record. Restarts can repeat computation and incur additional model charges.
 
-A webhook proposal can pause on one worker and resume on another. PostgreSQL stores the pending step, the execution order and the number of plan revisions. After [approval](reference.md#human-review), the next worker checks that the action still matches the review and continues from that step. It does not ask the planner to recreate the action.
+## What if the receiver already acted?
 
-An HTTP timeout presents a different problem. A new connection cannot tell us whether the first request reached the receiver. The worker records an [unknown outcome](reference.md#recovery) and leaves the decision to the operator.
+An HTTP timeout cannot prove that an alert failed. The worker reserves a receipt before sending, and an interrupted request can leave it marked `unknown`. Delivery to an external service is outside the database transaction. Operators must check the receiving system before creating a new action. Changing the destination, payload or run creates a new delivery identity.
 
-## How to check the fix
+## What the load test covers
 
-Run two synthetic jobs sequentially in a single prefork worker process. Confirm both task IDs used the same process and that both reached PostgreSQL, Redis and the model client. A successful first job after a restart misses the transition that caused the error.
-
-The [offline tests](reference.md#tests) cover the approval handoff with SQLite, without a live broker. Testing the event loop issue requires a real worker. Opening a connection for each session adds overhead. I would measure that cost before changing the worker to keep one long-lived loop.
+The [load test](../load_tests/) exercised repeated jobs on real worker processes, using one deterministic log operation in place of planning. It compared the earlier release with durable dispatch, pooled connections and a persistent event loop together. It cannot isolate the effect of any single change or predict live model throughput.

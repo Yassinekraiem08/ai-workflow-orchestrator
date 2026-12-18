@@ -1,0 +1,72 @@
+{
+  "versions": {
+    "celery": "5.4.0",
+    "kombu": "5.7.0",
+    "redis": "6.4.0",
+    "redislite": "6.2.912183",
+    "pgserver": "0.1.4"
+  },
+  "worker_pool": "solo",
+  "transport": "httpx.MockTransport",
+  "completed_checks": 4,
+  "checks": [
+    {
+      "cut": "before",
+      "status_after_kill": "queued",
+      "final_run_status": "completed",
+      "observed_events": {
+        "publishing": 2,
+        "published": 1,
+        "received": 1,
+        "classified": 1,
+        "returned_completed": 1
+      },
+      "tool_records": 1
+    },
+    {
+      "cut": "after",
+      "status_after_kill": "queued",
+      "final_run_status": "completed",
+      "observed_events": {
+        "publishing": 2,
+        "published": 2,
+        "received": 2,
+        "classified": 1,
+        "returned_completed": 1,
+        "returned_ignored": 1
+      },
+      "tool_records": 1
+    },
+    {
+      "cut": "worker",
+      "status_after_kill": "running",
+      "final_run_status": "completed",
+      "observed_events": {
+        "publishing": 2,
+        "published": 2,
+        "received": 2,
+        "classified": 2,
+        "returned_completed": 1
+      },
+      "tool_records": 1
+    },
+    {
+      "cut": "receiver",
+      "status_after_kill": "running",
+      "final_run_status": "failed",
+      "observed_events": {
+        "publishing": 4,
+        "published": 4,
+        "received": 4,
+        "classified": 2,
+        "returned_needs_review": 2,
+        "receiver": 1,
+        "returned_failed": 1
+      },
+      "tool_records": 1,
+      "retry_duplicate_suppressed": true,
+      "automatic_recovery_status": "dead_letter",
+      "delivery": "unknown"
+    }
+  ]
+}

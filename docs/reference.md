@@ -8,7 +8,7 @@ The Python service below can make real requests and incur provider charges. Use 
 
 ## Architecture
 
-1. [FastAPI](../app/api/routes_workflows.py) creates a run in PostgreSQL, queues it with Celery and returns its ID.
+1. [FastAPI](../app/api/routes_workflows.py) commits a run and a dispatch record together in PostgreSQL. A [dispatcher](../app/workers/dispatcher.py) publishes only the job ID to Celery.
 2. The [worker](../app/workers/tasks.py) runs the [orchestrator](../app/core/orchestrator.py). A safety check can stop processing. An optional cache hit can return a prior answer before classification.
 3. The classifier chooses a route. Low confidence pauses the run. The [planner](../app/core/planner.py) saves each step, and the replanner can insert steps as new evidence arrives.
 4. The [executor](../app/core/executor.py) runs tools. Every webhook, Slack notification and PagerDuty action requires a separate decision. The worker summarizes those actions from their receipts.
@@ -21,6 +21,7 @@ The Python service below can make real requests and incur provider charges. Use 
 | Table | What it records |
 | --- | --- |
 | `workflow_runs` | Owner, request, priority, status, pending review or final response |
+| `workflow_outbox` | Run and job IDs, dispatch attempts, approval reference, availability, lease and completion |
 | `workflow_steps` | Step IDs, inputs, outputs, failures and timing |
 | `tool_calls` | Tool outcomes and latency, including a reservation before sending a notification |
 | `llm_traces` | Agent, model, token counts, latency and estimated cost |
@@ -39,6 +40,10 @@ curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/workflows/$RUN_ID"
 
 [Authentication](../app/services/auth_service.py) derives the owner ID from the full key. Anyone sharing a key shares its runs. The [read routes](../app/api/routes_runs.py), review queue, retries and approvals check this identity. Another owner's run returns HTTP 404.
 
+**Upgrading the queue.** Pause submissions, drain legacy Celery messages with the old workers and reconcile unfinished jobs first. The [migration](../alembic/versions/c3d4e5f6a1b2_workflow_outbox.py) creates a table without guessing whether existing jobs already sent a notification. Run `alembic upgrade head` before starting the new workers and `python -m app.workers.dispatcher`. Roll out all three services together. An old worker cannot execute a job ID by itself.
+
+**Provider credentials.** The API rejects a nonempty `X-OpenAI-Key` with HTTP 400. Put `OPENAI_API_KEY` on the worker. Durable dispatch must not store per-request provider secrets in a database row or broker message.
+
 **Upgrading an existing database.** Old prefix-only tokens are invalid. Exchange a current key for a new token. Old rows with a raw key, a truncated prefix or no owner are inaccessible through these routes. There is no automatic reassignment. Rotate any key previously stored in plaintext. Removing a key invalidates its tokens, and a replacement key has a new owner ID. See [identity tests](../tests/test_identity.py).
 
 | Method | Path | Purpose |
@@ -55,7 +60,7 @@ curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/workflows/$RUN_ID"
 | GET | `/metrics` | Read system-wide aggregates |
 | GET | `/metrics/prometheus` | Scrape API metrics |
 
-The [submission schema](../app/db/schemas.py) accepts an `input_type` from [workflows.yml](../workflows.yml), `raw_input` of 1–10,000 characters and a `priority` of 1–10, default 5. The API passes `10 - priority` to Celery. Broker scheduling determines actual order.
+The [submission schema](../app/db/schemas.py) accepts an `input_type` from [workflows.yml](../workflows.yml), `raw_input` of 1–10,000 characters and a `priority` of 1–10, default 5. The dispatcher passes `10 - priority` to Celery. Broker scheduling determines actual order.
 
 The event stream emits `connected`, `step_completed`, `status_changed` and `done`. It closes at review, a terminal status or a five-minute timeout. Read the persisted status after reconnecting.
 
@@ -93,7 +98,7 @@ if [[ "$ACTION_ID" =~ ^[0-9a-f]{64}$ ]]; then
 fi
 ```
 
-HTTP 202 means the task was queued. The worker checks the run, step, arguments and destination before resuming the saved plan. A changed payload or destination fails the run. A stale ID or missing action approval returns HTTP 409 at the API. A subsequent action, including one added by replanning, pauses again. [Approval tests](../tests/test_approval.py) exercise this sequence.
+HTTP 202 confirms that PostgreSQL committed the job. Broker publication can still be pending. The worker checks the run, step, arguments and destination before resuming the saved plan. A changed payload or destination fails the run. A stale ID or missing action approval returns HTTP 409 at the API. A subsequent action, including one added by replanning, pauses again. [Approval tests](../tests/test_approval.py) exercise this sequence.
 
 ## Recovery
 
@@ -111,7 +116,8 @@ Only connection and connection-pool failures before a send trigger automatic not
 Before sending, the [executor](../app/core/executor.py) reserves a record keyed by run ID, tool, configured destination and normalized arguments. A repeated action in the same run reuses that record, including a failed or unknown outcome. Changing the step ID or timeout alone does not send again. A new run, different destination or changed payload can send again. This offers no guarantee of exactly-once delivery.
 
 - A failed tool stops the run. A [fallback](../app/agents/fallback_agent.py) after a synthesis error can mark a step `skipped` and allow the plan to continue.
-- An exception escaping [the Celery task](../app/workers/tasks.py) triggers up to three retries by default, 30 seconds apart, then a dead-letter task. A normal return of `failed` does not trigger Celery retries.
+- The [dispatcher](../app/services/outbox.py) retries explicit broker errors with exponential delays starting at one second and capped at 60 seconds. Unclaimed messages become eligible for publication again when the publish timeout expires. Duplicate copies must claim the same database job.
+- Each guarded worker commit renews the lease. If a worker stops renewing, the dispatcher requeues a planning job within its attempt budget. An interrupted approved job or exhausted budget moves the run to `dead_letter`. Inspect the original receipt and reconcile an ambiguous send before retrying. A normal `failed` result stops the job.
 - After checking the step history, POST to `/workflows/{run_id}/retry` to restart a failed or dead-letter run. The run ID stays the same. The planner can choose a different action, which needs a new approval.
 
 ## Configuration
@@ -128,18 +134,22 @@ Start with [.env.example](../.env.example) and [settings](../app/config.py). [Co
 | `LLM_MODEL_FAST`, `LLM_MODEL_STRONG` | Defaults are `gpt-4o-mini` and `gpt-4o`. |
 | `CONFIDENCE_THRESHOLD`, `MAX_REPLAN_DEPTH` | Review below 0.65 confidence and allow two plan revisions by default. |
 | `MAX_TOOL_RETRIES` | Total attempts, capped between one and five. Default three. |
-| `MAX_CELERY_RETRIES`, `CELERY_RETRY_DELAY_SECONDS` | Default three retries, 30 seconds apart. |
+| `OUTBOX_MAX_ATTEMPTS`, `OUTBOX_POLL_SECONDS` | Five publication attempts in total. Poll every second when idle. |
+| `OUTBOX_PUBLISH_TIMEOUT_SECONDS` | 60 seconds by default. Set above the longest expected wait to claim a job, including broker backlog. The load experiment used 3,600 seconds, delaying recovery of missing messages. |
+| `OUTBOX_LEASE_SECONDS` | 300 seconds from a worker claim or last guarded commit. Allow for the longest interval without a commit, including model calls. |
+| `DATABASE_POOL_SIZE`, `DATABASE_MAX_OVERFLOW` | Ten connections plus zero overflow per API process by default. Budget additional connections for the dispatcher and workers. |
+| `WORKER_CONCURRENCY` | Four prefork children by default in Compose. Each has a separate pool of two connections and one overflow slot. |
 | `ENABLE_SEMANTIC_CACHE`, `SEMANTIC_CACHE_THRESHOLD` | Off by default. The optional cache uses a 0.92 similarity threshold. Multiple configured keys disable it. Runs resumed for notification approval skip cache storage. |
 | `ENABLE_JUDGE`, `ENABLE_SAFETY_CHECK` | Both default to on. |
 | `OTEL_ENABLED`, `OTLP_ENDPOINT` | Compose enables Jaeger tracing. |
 
 ### Database and workers
 
-The API runs [Alembic migrations](../alembic/versions/) at startup. Compose starts the worker with concurrency four and listens on `workflows`, `retries` and `dead_letter`. PostgreSQL uses a persistent volume. Redis has no dedicated persistent volume.
+The API runs [Alembic migrations](../alembic/versions/) at startup. Compose waits for API readiness, then starts a dispatcher and workers listening on `workflows`. Dead letters are persisted statuses. PostgreSQL uses a persistent volume. Redis has no dedicated persistent volume.
 
 ```bash
 docker compose exec api alembic current
-docker compose logs worker
+docker compose logs dispatcher worker
 docker compose exec worker celery -A app.workers.celery_app inspect active_queues
 ```
 
@@ -149,8 +159,11 @@ Use the run ID to correlate logs with [Jaeger](http://localhost:16686). Check [P
 
 | Check | What it measures |
 | --- | --- |
+| [Queue load test](../load_tests/) | 100,000 scripted jobs through FastAPI, PostgreSQL, Redis and Celery on one host. |
+| [Worker recovery](../benchmarks/crash/) | Four process interruptions with PostgreSQL and Redis available throughout. |
+| [Expanded reliability](../benchmarks/reliability/) | 200 fault cases and a PostgreSQL stress test with 10,000 replays. |
 | [Notification reliability](../benchmarks/README.md) | Fifty fixed scenarios with scripted responses and mock HTTP. A correct refusal can pass. Timing excludes live network, inference, real backoff and human response. |
-| [Triage cases](../benchmarks/triage/README.md) | Fifty synthetic requests with expected input type, priority and acceptable first actions. The scorer does not judge message quality or delivery. |
+| [Triage cases](../benchmarks/triage/README.md) | 50 development and 250 held-out synthetic requests with expected input type, priority and acceptable first actions. The scorer does not judge message quality or delivery. |
 | [Workflow script](../scripts/eval.py) | Twenty live submissions. It stops polling at review and never approves an action. Sequential polling omits time spent waiting for earlier runs. |
 | [Single-prompt script](../scripts/eval_baseline.py) | Checks a supplied input type and required response fields. Its pass rate cannot be compared directly with workflow completion. |
 
@@ -172,3 +185,9 @@ python -m benchmarks.run
 - The [incident lookup](../app/tools/database_tool.py) uses three sample records. The [email tool](../app/tools/email_tool.py) generates a draft and cannot send mail or issue a refund.
 - The API authenticates an owner, who can also approve their own runs. It does not enforce a second reviewer. [Health and aggregate metrics](../app/api/routes_health.py) are public. Keep this development stack on a trusted network.
 - The offline tests use SQLite and mocked dependencies. They do not establish PostgreSQL concurrency behavior, broker reliability or live notification delivery.
+
+## Queue metrics
+
+`GET /metrics` reports aggregate counts from the database. In `queue`, `depth` counts unfinished `pending` and `published` jobs, including delayed retries and jobs waiting for a worker. `running` counts claimed jobs. Its `expired_leases` subset awaits recovery. Broker delivery and database updates can occur at different times. For runs waiting on a person, check `failure_breakdown.by_status.needs_review` (missing means zero).
+
+The five-minute window uses the latest run status and update time. `queue.completed_runs` and `queue.failed_runs` count completed and failed or dead-lettered runs respectively. Manual retries can change these counts. `queue.completions_per_minute` divides completions by five. `queue.p95_completion_ms` measures creation to last update for completed runs, including queue, retry and review time. It uses nearest rank and returns `null` when no runs completed. Top-level counts span all runs.
