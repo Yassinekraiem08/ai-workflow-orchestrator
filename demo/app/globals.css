@@ -1110,3 +1110,264 @@ form textarea {
   appearance: auto;
   padding: 8px 12px;
 }
+
+/* Benchmark panels and keyboard-accessible trace explorer */
+.signals {
+  margin-block: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.signals summary,
+.audit summary {
+  cursor: pointer;
+  color: var(--blue);
+  font-weight: 540;
+}
+.evaluation [aria-pressed="true"] {
+  border-color: var(--blue);
+  color: var(--blue);
+  background: #f4f6ff;
+}
+.history,
+.findings,
+.investigation {
+  font-variant-numeric: tabular-nums;
+}
+.tracehead,
+.reading,
+.legend,
+.pick {
+  display: flex;
+  align-items: center;
+  gap: 12px 21px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+.pick,
+.tracehead {
+  justify-content: space-between;
+}
+.tracehead h3 {
+  margin: 0 0 4px;
+  color: var(--ink);
+}
+.tracehead strong {
+  font-weight: 610;
+  color: var(--ink);
+}
+.tracehead .filters,
+.pick .filters {
+  margin: 0;
+}
+.tracehead button,
+.pick button {
+  text-transform: none;
+}
+.plot {
+  display: grid;
+  grid-template-columns: 55px minmax(0, 1fr);
+  margin: 20px 10px 16px 0;
+}
+.chartbox {
+  position: relative;
+  height: 200px;
+  margin-bottom: 42px;
+}
+.chartbox svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+.chartbox input {
+  width: 100%;
+  padding: 0;
+  margin: 9px 0 0;
+  height: 6px;
+  cursor: pointer;
+  accent-color: var(--blue);
+}
+.mark {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid white;
+  background: var(--blue);
+  box-shadow: 0 1px 4px #1c347444;
+  border-radius: 50%;
+}
+.axis,
+.ticks {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 11px;
+}
+.ticks {
+  flex-direction: column;
+  text-align: right;
+  padding-right: 12px;
+  height: 196px;
+}
+.reading {
+  background: #f3f6fb;
+  padding: 12px 16px;
+  border-radius: 8px;
+  color: #34496a;
+}
+.reading span:first-child {
+  color: #273fca;
+  font-weight: 580;
+}
+.findings {
+  border-top: 1px solid var(--line);
+  margin-top: 24px;
+  padding: 24px 0 5px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 46px;
+}
+.findings h3,
+.investigation h3 {
+  margin: 0;
+}
+.findings td,
+.findings th {
+  padding: 10px 7px;
+  text-align: right;
+  font-size: 12px;
+}
+.findings td:first-child,
+.findings th:first-child {
+  text-align: left;
+}
+.legend span::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  vertical-align: middle;
+  border-radius: 2px;
+  margin-right: 6px;
+}
+.legend span:first-child::before,
+.barline:first-child span {
+  background: #99a9c3;
+}
+.legend span:last-child::before,
+.barline:last-child span {
+  background: var(--blue);
+}
+.bars {
+  display: grid;
+  grid-template-columns: 75px 1fr;
+  font-size: 12px;
+  gap: 8px;
+  align-items: center;
+  margin-top: 13px;
+}
+.barline {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.barline b {
+  font-size: 11px;
+  font-weight: 540;
+}
+.barline span {
+  height: 9px;
+  border-radius: 0 3px 3px 0;
+}
+.audit {
+  border-bottom: 1px solid var(--line);
+  padding: 0 0 20px;
+  margin: 0 0 18px;
+}
+.audit summary {
+  font-size: 13px;
+}
+.audit summary + div {
+  margin: 16px 0 8px;
+}
+.pick {
+  margin: 18px 0;
+}
+.bench .score-select {
+  text-align: left;
+  min-width: 100px;
+  font-weight: 540;
+  color: var(--blue);
+  font-size: 13px;
+}
+.bench tr[aria-selected="true"] {
+  background: #f0f4ff;
+}
+.bench .comparison td {
+  padding-block: 10px;
+}
+.comparison tr[aria-selected="true"] .score-select::before {
+  content: "✓ ";
+}
+.bench .note {
+  color: var(--muted);
+  font-size: 12px;
+}
+.investigation {
+  margin: 22px 0 0;
+}
+@media (max-width: 900px) {
+  .findings {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+}
+@media (max-width: 600px) {
+  .switch {
+    gap: 3px;
+  }
+  .switch button {
+    padding: 7px 8px;
+    font-size: 12px;
+  }
+  .plot {
+    grid-template-columns: 43px minmax(0, 1fr);
+  }
+  .reading {
+    gap: 6px 12px;
+  }
+  .metrics > div + div {
+    padding-left: 12px;
+  }
+  .metrics > div:nth-child(3) {
+    padding-left: 0;
+  }
+  .report .metrics span {
+    font-size: 11.5px;
+  }
+  .tracehead .filters button {
+    font-size: 11.5px;
+    padding: 7px;
+  }
+  .bench .answer summary {
+    grid-template-columns: 38px minmax(0, 1fr) 45px 14px;
+  }
+  .bench .inlineTitle {
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .bench .controls {
+    gap: 12px;
+  }
+  .bench td,
+  .bench th {
+    padding-inline: 7px;
+  }
+  .report .metrics {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}

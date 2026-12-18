@@ -147,6 +147,19 @@ function Sandbox() {
     setStage(3);
     requestAnimationFrame(() => panel.current?.focus({ preventScroll: true }));
   }
+  function localPlan() {
+    const input = custom.trim();
+    if (!input || pending) return;
+    reset();
+    setFailure("");
+    setEditing(false);
+    revise(null);
+    setRaw(null);
+    setProposal({ ...routeIncident(input).proposal, input });
+    requestAnimationFrame(() =>
+      panel.current?.scrollIntoView({ block: "nearest" }),
+    );
+  }
   async function plan() {
     if (!custom.trim() || pending) return;
     const request = new AbortController();
@@ -173,7 +186,10 @@ function Sandbox() {
       }
       const input = custom.trim();
       setRaw(data);
-      setProposal({ ...combine(routeIncident(input), data as Proposal), input });
+      setProposal({
+        ...combine(routeIncident(input), data as Proposal),
+        input,
+      });
       requestAnimationFrame(() =>
         panel.current?.scrollIntoView({ block: "nearest" }),
       );
@@ -240,8 +256,8 @@ function Sandbox() {
             <div>
               <b>Safe to experiment</b>
               <p>
-                Samples use prepared plans. Custom inputs use a live AI model.
-                All deliveries are simulated.
+                Samples use prepared plans. For custom inputs, try AI or local
+                rules. All deliveries are simulated.
               </p>
             </div>
           </section>
@@ -254,9 +270,9 @@ function Sandbox() {
               </div>
               <h2>What happened?</h2>
               <p>
-                Describe a fictional issue or paste a sample log. This text goes
-                to the model through Vercel AI Gateway. Leave out secrets and
-                personal data.
+                Use a fictional issue with no personal data or secrets. Generate
+                plan sends it to a model through Vercel AI Gateway. Local rules
+                keep it in this tab.
               </p>
               <label className="sourceChoice">
                 Input type
@@ -266,7 +282,7 @@ function Sandbox() {
                   value={source}
                   onChange={(e) => setSource(e.target.value as typeof source)}
                 >
-                  <option value="auto">Ask the model</option>
+                  <option value="auto">Detect automatically</option>
                   <option value="ticket">Support ticket</option>
                   <option value="email">Customer email</option>
                   <option value="log">System log</option>
@@ -283,6 +299,13 @@ function Sandbox() {
               />
               <div className="actions">
                 <small>{custom.length} / 1,600</small>
+                <button
+                  className="secondary"
+                  onClick={localPlan}
+                  disabled={!custom.trim() || pending}
+                >
+                  Use local rules
+                </button>
                 <button
                   className="primary"
                   onClick={plan}
@@ -307,7 +330,9 @@ function Sandbox() {
                       ? "Reviewer edit"
                       : item.model
                         ? "Assisted triage"
-                        : "Sample plan"}{" "}
+                        : proposal
+                          ? "Local rules"
+                          : "Sample plan"}{" "}
                     · {sources[item.kind]}
                     {proposal &&
                       !revision &&
@@ -429,11 +454,28 @@ function Sandbox() {
                       {sources[suggested.kind]}
                     </h3>
                     <p>{suggested.reason}</p>
+                    {proposal && !raw && (
+                      <p>
+                        Local evidence ·{" "}
+                        {routeIncident(proposal.input).evidence.join(" · ")}
+                      </p>
+                    )}
                     {raw && proposal && (
                       <details className="signals">
-                        <summary>{routeIncident(proposal.input).confident ? "Rule decision" : "Model decision with source checks"} · Compare with AI</summary>
-                        <p>Evidence · {routeIncident(proposal.input).evidence.join(" · ")}</p>
-                        <p>Model alone · {sources[raw.kind]} · {raw.priority} · {labels[raw.action]}</p>
+                        <summary>
+                          {routeIncident(proposal.input).confident
+                            ? "Rule decision"
+                            : "Model decision with source checks"}{" "}
+                          · Compare with AI
+                        </summary>
+                        <p>
+                          Evidence ·{" "}
+                          {routeIncident(proposal.input).evidence.join(" · ")}
+                        </p>
+                        <p>
+                          Model alone · {sources[raw.kind]} · {raw.priority} ·{" "}
+                          {labels[raw.action]}
+                        </p>
                         <p>{raw.reason}</p>
                       </details>
                     )}
@@ -451,7 +493,9 @@ function Sandbox() {
                             " · " +
                             suggested.latencyMs +
                             " ms"
-                          : "Prepared example"}
+                          : proposal
+                            ? "Local rules · No model call"
+                            : "Prepared example"}
                       </small>
                       <button className="primary" onClick={() => setStage(2)}>
                         Review action <ArrowRight />
@@ -485,6 +529,27 @@ function Sandbox() {
                         <p className="warning">
                           Using your input type. The planner suggested{" "}
                           {sources[proposal.kind].toLowerCase()}.
+                        </p>
+                      )}
+                    {raw &&
+                      proposal &&
+                      raw.priority !== proposal.priority &&
+                      (raw.priority === "P1" || proposal.priority === "P1") && (
+                        <p className="warning" role="alert">
+                          Possible critical incident. The model suggested{" "}
+                          {raw.priority} and the routing rules suggested{" "}
+                          {proposal.priority}. Check the original report before
+                          deciding whether to page the on-call team.
+                        </p>
+                      )}
+                    {proposal &&
+                      !raw &&
+                      !routeIncident(proposal.input).confident &&
+                      !revision && (
+                        <p className="warning">
+                          The local rules found conflicting or incomplete
+                          signals. Check the source, priority and action before
+                          approval.
                         </p>
                       )}
                     {revision && suggested ? (
@@ -669,7 +734,9 @@ export default function Home() {
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
-  const bench = hash === "#benchmarks" || hash.startsWith("#case-");
+  const bench =
+    ["#benchmarks", "#reliability", "#triage"].includes(hash) ||
+    hash.startsWith("#case-");
   return (
     <>
       <header>
@@ -698,7 +765,16 @@ export default function Home() {
           <Sandbox />
         </div>
         {bench && (
-          <Benchmarks focus={hash.startsWith("#case-") ? hash.slice(6) : ""} />
+          <Benchmarks
+            view={
+              hash === "#triage"
+                ? "triage"
+                : hash === "#reliability" || hash.startsWith("#case-")
+                  ? "reliability"
+                  : "performance"
+            }
+            focus={hash.startsWith("#case-") ? hash.slice(6) : ""}
+          />
         )}
       </main>
       <footer className="wrap">

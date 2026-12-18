@@ -53,6 +53,15 @@ for (const [i, row] of rows.entries()) {
   lost += Number(before && !after);
 }
 const { total, source, priority, action, all } = summarize(suite, rules);
+const critical = suite.flatMap((q, i) => (q.priority === "P1" ? [i] : []));
+const p1 = (data) =>
+  critical.filter((i) => data[i].plan?.priority === "P1").length;
+const downgrades = critical
+  .filter(
+    (i) => rows[i].plan?.priority === "P1" && hybrid[i].plan?.priority !== "P1",
+  )
+  .map((i) => suite[i].id);
+
 console.log(
   JSON.stringify(
     {
@@ -62,6 +71,16 @@ console.log(
       confident,
       fixed,
       lost,
+      critical: {
+        total: critical.length,
+        model: p1(rows),
+        hybrid: p1(hybrid),
+        downgrades,
+      },
+      afterPacingPilot: summarize(suite.slice(37), hybrid.slice(37)),
+      failed: rows
+        .filter((r) => !r.plan)
+        .map((r) => ({ id: r.id, status: r.status })),
     },
     null,
     2,

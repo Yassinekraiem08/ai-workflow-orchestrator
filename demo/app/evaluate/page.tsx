@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import development from "../../lib/triage.json";
 import holdout from "../../lib/holdout.json";
+import { readCheckpoint, checkpointKey } from "../../lib/checkpoint";
 import { combine, routeIncident } from "../../lib/router";
 import { grade, summarize, type Observation } from "../../lib/score";
 
@@ -20,31 +21,67 @@ export default function Evaluate() {
       : row,
   );
   const hybrid = summarize(suite, assisted);
-  useEffect(
-    () => () => {
-      stopped.current = true;
-    },
-    [],
-  );
+  const nextAt = useRef(0);
+  const releaseWait = useRef<null | (() => void)>(null);
+  const [storageUnavailable, setStorageUnavailable] = useState(false);
+  function pause() {
+    stopped.current = true;
+    releaseWait.current?.();
+  }
+  useEffect(() => {
+    try {
+      const saved = readCheckpoint(
+        sessionStorage.getItem(checkpointKey),
+        development,
+        holdout,
+      );
+      if (saved) {
+        setBlind(saved.blind);
+        setRows(saved.rows);
+        nextAt.current = Math.min(Date.now() + 60000, saved.nextAt);
+      }
+    } catch {
+      setStorageUnavailable(true);
+    }
+    return pause;
+  }, []);
+  function clearSaved() {
+    try {
+      sessionStorage.removeItem(checkpointKey);
+    } catch {
+      setStorageUnavailable(true);
+    }
+    setRows([]);
+  }
+  async function waitForSlot() {
+    const delay = nextAt.current - Date.now();
+    if (delay <= 0) return;
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, delay);
+      releaseWait.current = () => {
+        clearTimeout(t);
+        resolve();
+      };
+    });
+    releaseWait.current = null;
+  }
   async function run() {
     if (!stopped.current) return;
     stopped.current = false;
     setRunning(true);
     const results = rows.slice();
     for (const item of suite.slice(rows.length)) {
+      await waitForSlot();
       if (stopped.current) break;
       const before = performance.now();
       const row: Observation = { id: item.id, status: 0, durationMs: 0 };
       try {
-        const res = await fetch(
-          "/api/plan",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ input: item.input }),
-            signal: AbortSignal.timeout(26000),
-          },
-        );
+        const res = await fetch("/api/plan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ input: item.input }),
+          signal: AbortSignal.timeout(26000),
+        });
         row.status = res.status;
         const data = await res.json();
         if (res.ok) {
@@ -57,10 +94,16 @@ export default function Evaluate() {
       row.durationMs = Math.round(performance.now() - before);
       results.push(row);
       setRows(results.slice());
-      if (results.length < suite.length && !stopped.current) {
-        await new Promise((resolve) =>
-          setTimeout(resolve, row.status === 429 ? 60000 : Math.max(0, interval - row.durationMs)),
+      nextAt.current =
+        Date.now() +
+        (row.status === 429 ? 60000 : Math.max(0, interval - row.durationMs));
+      try {
+        sessionStorage.setItem(
+          checkpointKey,
+          JSON.stringify({ blind, rows: results, nextAt: nextAt.current }),
         );
+      } catch {
+        setStorageUnavailable(true);
       }
     }
     stopped.current = true;
@@ -69,7 +112,7 @@ export default function Evaluate() {
   const json = JSON.stringify(rows);
   return (
     <main className="wrap evaluation">
-      <a className="textlink" href="/#benchmarks">
+      <a className="textlink" href="/#triage">
         ← Back to benchmarks
       </a>
       <h1>AI triage evaluation</h1>
@@ -78,7 +121,8 @@ export default function Evaluate() {
         with and without routing rules. Failed requests count as misses for
         both. No actions are sent. Keep this tab open for at least{" "}
         {Math.ceil((interval * suite.length) / 60000)} minutes (
-        {interval / 1000} seconds between starts).
+        {interval / 1000} seconds between starts). A rate limit adds a
+        one-minute pause.
       </p>
       {!rows.length && !running && (
         <div className="row">
@@ -98,7 +142,12 @@ export default function Evaluate() {
           </button>
         </div>
       )}
-      <p>A match requires the right source, priority and action.</p>
+      <p>
+        A match requires the right source, priority and action.{" "}
+        {storageUnavailable
+          ? "Tab storage is unavailable. Download your progress before leaving."
+          : "Progress survives a refresh in this tab. Resume starts with the next incident."}
+      </p>
       <div className="row">
         {!running && rows.length < suite.length && (
           <button className="primary" onClick={run}>
@@ -106,13 +155,13 @@ export default function Evaluate() {
           </button>
         )}
         {running && (
-          <button
-            className="secondary"
-            onClick={() => {
-              stopped.current = true;
-            }}
-          >
+          <button className="secondary" onClick={pause}>
             Pause after this case
+          </button>
+        )}
+        {rows.length > 0 && !running && (
+          <button className="secondary" onClick={clearSaved}>
+            Clear results
           </button>
         )}
         <strong role="status">
