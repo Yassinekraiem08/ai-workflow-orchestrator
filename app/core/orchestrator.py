@@ -14,7 +14,7 @@ from app.agents.replanner_agent import RePlannerAgent
 from app.config import settings
 from app.core import executor, planner, router, state_manager
 from app.db.models import WorkflowRun, WorkflowStep
-from app.services import workflow_service
+from app.services import outbox, workflow_service
 from app.services.cache_service import check_cache
 from app.services.cache_service import store as cache_store
 from app.services.judge_service import evaluate_output
@@ -102,7 +102,8 @@ async def _resume(db: AsyncSession, input: OrchestratorInput) -> ActionReview | 
         select(WorkflowRun).where(WorkflowRun.id == input.run_id).with_for_update()
     )
     run = result.scalar_one_or_none()
-    if not run or run.status != RunStatus.QUEUED or not run.final_output:
+    expected = RunStatus.RUNNING if outbox.current.get() else RunStatus.QUEUED
+    if not run or run.status != expected or not run.final_output:
         return None
     review = ActionReview.model_validate_json(run.final_output)
     if review.action_id != input.approved_action_id:
@@ -122,6 +123,7 @@ async def run_workflow(input: OrchestratorInput) -> OrchestratorResult:
     _start_time = _utcnow()
 
     async with _db_session.AsyncSessionFactory() as db:
+        outbox.fence(db)
         try:
             review = None
             if input.approved_action_id is not None:
@@ -130,8 +132,8 @@ async def run_workflow(input: OrchestratorInput) -> OrchestratorResult:
                     return OrchestratorResult(
                         run_id=run_id, status=RunStatus.FAILED, error="Stale or invalid action approval."
                     )
-            await state_manager.set_status(run_id, RunStatus.RUNNING)
             await workflow_service.update_run_status(db, run_id, RunStatus.RUNNING)
+            await state_manager.set_status(run_id, RunStatus.RUNNING)
 
             if review:
                 # Continue the already checked plan. Never regenerate it after approval.
@@ -281,6 +283,8 @@ async def run_workflow(input: OrchestratorInput) -> OrchestratorResult:
 
             return await _execute_steps(db, input, initial_steps, log, _start_time)
 
+        except outbox.LostLease:
+            raise
         except OrchestratorError as e:
             return await _fail_run(db, run_id, str(e), log, input.input_type)
         except Exception as e:
@@ -383,12 +387,6 @@ async def _execute_steps(
     # --- Finalization ---
     final_output = "\n\n".join(final_output_parts) if final_output_parts else "Workflow completed."
 
-    await workflow_service.update_run_status(db, run_id, RunStatus.COMPLETED, final_output)
-    await state_manager.set_status(run_id, RunStatus.COMPLETED)
-    duration_s = ms_since(_start_time) / 1000
-    WORKFLOW_COMPLETIONS.labels(input_type=input.input_type, status="completed").inc()
-    WORKFLOW_DURATION.labels(input_type=input.input_type).observe(duration_s)
-
     # --- LLM-as-judge quality evaluation ---
     quality_score: float | None = None
     if settings.enable_judge:
@@ -403,6 +401,12 @@ async def _execute_steps(
                 db, run_id, judge_result.overall_score, judge_result.dimensions
             )
             log.info("judge_score", overall=judge_result.overall_score)
+
+    await workflow_service.update_run_status(db, run_id, RunStatus.COMPLETED, final_output)
+    await state_manager.set_status(run_id, RunStatus.COMPLETED)
+    duration_s = ms_since(_start_time) / 1000
+    WORKFLOW_COMPLETIONS.labels(input_type=input.input_type, status="completed").inc()
+    WORKFLOW_DURATION.labels(input_type=input.input_type).observe(duration_s)
 
     # A past delivery must never stand in for a new one.
     if _cache_allowed() and not input.approved_action_id:

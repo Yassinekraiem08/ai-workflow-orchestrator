@@ -111,3 +111,31 @@ class LLMTrace(Base):
     __table_args__ = (
         Index("ix_llm_traces_run_id", "run_id"),
     )
+
+
+class WorkflowOutbox(Base):
+    """One durable job per submission, retry or review decision."""
+
+    __tablename__ = "workflow_outbox"
+
+    job_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("workflow_runs.id", ondelete="CASCADE"))
+    priority: Mapped[int] = mapped_column(Integer)
+    approved_action_id: Mapped[str | None] = mapped_column(String(64))
+    skip_confidence_check: Mapped[bool] = mapped_column(Boolean, default=False)
+    state: Mapped[str] = mapped_column(String(12), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    token: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(String(100))
+
+    __table_args__ = (
+        Index("ix_workflow_outbox_due", available_at, postgresql_where=finished_at.is_(None)),
+        Index(
+            "ix_workflow_outbox_active", run_id, unique=True,
+            postgresql_where=finished_at.is_(None), sqlite_where=finished_at.is_(None),
+        ),
+    )

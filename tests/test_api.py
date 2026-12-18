@@ -52,11 +52,10 @@ def test_health_check(client):
     assert response.json()["status"] == "ok"
 
 
-@patch("app.api.routes_workflows.execute_workflow_task")
-@patch("app.api.routes_workflows.workflow_service.update_run_status", new_callable=AsyncMock)
+@patch("app.api.routes_workflows.outbox.enqueue")
 @patch("app.api.routes_workflows.workflow_service.create_run", new_callable=AsyncMock)
 @patch("app.db.session.AsyncSessionFactory")
-def test_submit_workflow_valid(mock_session_factory, mock_create, mock_update, mock_task, client):
+def test_submit_workflow_valid(mock_session_factory, mock_create, mock_task, client):
     mock_run = _make_mock_run()
     mock_create.return_value = mock_run
 
@@ -67,7 +66,6 @@ def test_submit_workflow_valid(mock_session_factory, mock_create, mock_update, m
     mock_cm.__aexit__ = AsyncMock(return_value=None)
     mock_session_factory.return_value = mock_cm
 
-    mock_task.apply_async.return_value = MagicMock()
 
     response = client.post("/workflows/submit", json={
         "input_type": "log",
@@ -77,6 +75,8 @@ def test_submit_workflow_valid(mock_session_factory, mock_create, mock_update, m
 
     assert response.status_code == 202
     assert "run_id" in response.json()
+    mock_task.assert_called_once_with(mock_db, mock_run, None)
+    assert mock_create.await_args.kwargs["commit"] is False
 
 
 def test_submit_workflow_missing_input(client):
@@ -211,12 +211,10 @@ def test_get_metrics_schema_validation(mock_session_factory, mock_get_metrics, c
 
 # --- Retry dead-letter endpoint test ---
 
-@patch("app.api.routes_workflows.execute_workflow_task")
-@patch("app.api.routes_workflows.workflow_service.update_run_status", new_callable=AsyncMock)
-@patch("app.api.routes_workflows.workflow_service.reset_run_for_retry", new_callable=AsyncMock)
+@patch("app.api.routes_workflows.outbox.enqueue")
 @patch("app.api.routes_workflows.workflow_service.get_run", new_callable=AsyncMock)
 @patch("app.db.session.AsyncSessionFactory")
-def test_retry_dead_letter_run_requeues(mock_sf, mock_get, mock_reset, mock_update, mock_task, client):
+def test_retry_dead_letter_run_requeues(mock_sf, mock_get, mock_task, client):
     mock_run = _make_mock_run(run_id="run_dead_001", status="dead_letter")
     mock_run.input_type = "log"
     mock_run.raw_input = "ERROR: crash"
@@ -228,8 +226,7 @@ def test_retry_dead_letter_run_requeues(mock_sf, mock_get, mock_reset, mock_upda
     mock_cm.__aenter__ = AsyncMock(return_value=mock_db)
     mock_cm.__aexit__ = AsyncMock(return_value=None)
     mock_sf.return_value = mock_cm
-    mock_task.apply_async.return_value = MagicMock()
 
     response = client.post("/workflows/run_dead_001/retry")
     assert response.status_code == 202
-    mock_task.apply_async.assert_called_once()
+    mock_task.assert_called_once_with(mock_db, mock_run, None)

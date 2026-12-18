@@ -2,70 +2,30 @@
 
 import asyncio
 import os
-import secrets
-import shutil
-import socket
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
-from sqlalchemy import URL, select, text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import settings
 from app.core import executor
-from app.db.models import Base, ToolCall
+from app.db.models import ToolCall
 from app.services import workflow_service
 from app.tools.base import tool_registry
 from app.tools.webhook_tool import WebhookTool
+from benchmarks.reliability.postgres import temporary_postgres
 
 
 @pytest.fixture
-async def postgres(tmp_path):
+async def postgres():
     """Create a private cluster. Never use DATABASE_URL, a system service or a shared DB."""
     if os.getenv("RUN_POSTGRES_TESTS") != "1":
         pytest.skip("Set RUN_POSTGRES_TESTS=1 to start temporary PostgreSQL")
-    pgserver = pytest.importorskip("pgserver")
-    data = tmp_path / "data"
-    password = secrets.token_urlsafe(32)
-    pwfile = tmp_path / "password"
-    pwfile.write_text(password)
-    try:
-        pgserver.initdb(
-            [
-                "--no-locale",
-                "--encoding=UTF8",
-                "--auth-local=reject",
-                "--auth-host=scram-sha-256",
-                "--pwfile",
-                str(pwfile),
-                "-U",
-                "postgres",
-            ],
-            pgdata=data,
-        )
-    finally:
-        pwfile.unlink()
-
-    host = "127.0.0.1"
-    with socket.socket() as sock:
-        sock.bind((host, 0))
-        port = sock.getsockname()[1]
-    url = URL.create("postgresql+asyncpg", "postgres", password, host, port, "postgres")
-    engine = create_async_engine(url)
-    try:
-        pgserver.pg_ctl(
-            ["-w", "-l", str(tmp_path / "log"), "-o", f'-k "" -h {host} -p {port}', "start"],
-            pgdata=data,
-        )
-        async with engine.begin() as db:
-            await db.run_sync(Base.metadata.create_all)
+    pytest.importorskip("pgserver")
+    async with temporary_postgres() as engine:
         yield async_sessionmaker(engine, expire_on_commit=False)
-    finally:
-        await engine.dispose()
-        if (data / "postmaster.pid").exists():
-            pgserver.pg_ctl(["-w", "-m", "fast", "stop"], pgdata=data)
-        shutil.rmtree(data)
 
 
 async def test_two_postgres_sessions_racing_for_one_notification(postgres, monkeypatch):

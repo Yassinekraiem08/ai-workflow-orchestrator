@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -9,6 +10,8 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o"
 
     # PostgreSQL
+    database_pool_size: int = Field(default=10, gt=0)
+    database_max_overflow: int = Field(default=0, ge=0)
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/workflow_db"
 
     # Redis
@@ -26,6 +29,12 @@ class Settings(BaseSettings):
     step_timeout_seconds: int = 60
     celery_retry_delay_seconds: int = 30
     max_replan_depth: int = 2  # max times re-planner can inject new steps per run
+
+    # The dispatcher retries durable records, not API requests.
+    outbox_lease_seconds: int = Field(default=300, gt=0)
+    outbox_publish_timeout_seconds: int = Field(default=60, gt=0)
+    outbox_max_attempts: int = Field(default=5, ge=1)
+    outbox_poll_seconds: float = Field(default=1.0, gt=0)
 
     # Delivery destinations are operator settings. Never accept them from a plan.
     webhook_url: str = ""

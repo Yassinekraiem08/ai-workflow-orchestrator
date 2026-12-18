@@ -16,6 +16,7 @@ async def create_run(
     raw_input: str,
     priority: int,
     user_id: str | None = None,
+    *, commit: bool = True,
 ) -> WorkflowRun:
     now = utcnow()
     run = WorkflowRun(
@@ -29,8 +30,10 @@ async def create_run(
         updated_at=now,
     )
     db.add(run)
-    await db.commit()
-    await db.refresh(run)
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
     return run
 
 
@@ -48,6 +51,8 @@ async def update_run_status(
     run = await get_run(db, run_id)
     run.status = status
     run.updated_at = utcnow()
+    if status not in (RunStatus.PENDING, RunStatus.QUEUED, RunStatus.RUNNING):
+        db.info["close_job"] = True
     if final_output is not None:
         run.final_output = final_output
     await db.commit()

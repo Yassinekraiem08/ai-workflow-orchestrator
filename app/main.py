@@ -39,7 +39,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 app = FastAPI(
     title="AI Workflow Orchestrator",
     description=(
-        "Production-grade LLM orchestration system for multi-step, fault-tolerant workflows "
+        "Incident triage for tickets, emails and logs "
         "with tool execution and state tracking. Use case: AI Ops triage for tickets, emails, and logs."
     ),
     version="1.0.0",

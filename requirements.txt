@@ -4,7 +4,7 @@ uvicorn[standard]==0.32.1
 
 # Task queue
 celery==5.4.0
-redis==5.2.0
+redis==6.4.0
 
 # Database
 sqlalchemy==2.0.36

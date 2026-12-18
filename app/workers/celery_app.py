@@ -21,8 +21,6 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,  # one task at a time per worker (for long-running workflows)
     task_routes={
         "app.workers.tasks.execute_workflow_task": {"queue": "workflows"},
-        "app.workers.tasks.retry_step_task": {"queue": "retries"},
-        "app.workers.tasks.dead_letter_task": {"queue": "dead_letter"},
     },
     task_default_queue="workflows",
 )
@@ -40,12 +38,7 @@ def on_worker_process_init(**kwargs):
        FastAPI lifespan, which never runs in worker processes. Without this, the
        global tracer provider stays as the no-op default and no spans reach Jaeger.
 
-    3. Replace the SQLAlchemy engine with NullPool — the default pool holds open
-       asyncpg connections that are bound to the event loop that created them.
-       Prefork workers call asyncio.run() once per task (new loop each time), so
-       pooled connections from a previous run would reference the old loop and raise
-       "Future attached to a different loop". NullPool opens and closes a connection
-       per session, keeping max concurrent connections to 1 per worker process.
+    3. Each prefork process owns its own event loop and database pool.
     """
     from app.services.logging_service import quiet_http_logs
     quiet_http_logs()
@@ -70,15 +63,16 @@ def on_worker_process_init(**kwargs):
     from app.services.telemetry_service import setup_telemetry
     setup_telemetry()
 
-    # --- 3. NullPool engine ---
+    # --- 3. Child-local engine ---
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-    from sqlalchemy.pool import NullPool
 
     import app.db.session as db_session
 
     db_session.engine = create_async_engine(
         settings.database_url,
-        poolclass=NullPool,
+        pool_size=2,
+        max_overflow=1,
+        pool_pre_ping=True,
     )
     db_session.AsyncSessionFactory = async_sessionmaker(
         bind=db_session.engine,

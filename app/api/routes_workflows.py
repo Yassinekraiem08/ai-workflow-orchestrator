@@ -7,12 +7,11 @@ from app.core.orchestrator import ActionReview
 from app.db.models import WorkflowRun
 from app.db.schemas import WorkflowRunResponse, WorkflowSubmitRequest
 from app.db.session import get_db
-from app.services import workflow_service
+from app.services import outbox, workflow_service
 from app.services.prometheus_service import WORKFLOW_SUBMISSIONS
 from app.utils.enums import RunStatus
 from app.utils.exceptions import WorkflowNotFoundError
-from app.utils.helpers import generate_run_id, utcnow
-from app.workers.tasks import execute_workflow_task
+from app.utils.helpers import generate_run_id
 
 router = APIRouter(prefix="/workflows", tags=["workflows"], dependencies=[Depends(require_auth)])
 
@@ -31,32 +30,10 @@ async def _owned_for_update(db: AsyncSession, run_id: str, user_id: str) -> Work
 async def _enqueue(
     db: AsyncSession, run: WorkflowRun, api_key: str | None, *, review: ActionReview | None = None
 ) -> WorkflowRunResponse:
-    approving = run.status == RunStatus.NEEDS_REVIEW
-    # Commit before publishing. A fast worker may reach its next review immediately.
-    run.status = RunStatus.QUEUED
-    run.updated_at = utcnow()
+    if api_key:
+        raise HTTPException(status_code=400, detail="Configure the provider key on the worker.")
+    outbox.enqueue(db, run, review.action_id if review else None)
     await db.commit()
-    try:
-        execute_workflow_task.apply_async(
-            kwargs={
-                "run_id": run.id,
-                "input_type": run.input_type,
-                "raw_input": run.raw_input,
-                "priority": run.priority,
-                "skip_confidence_check": approving and review is None,
-                "approved_action_id": review.action_id if review else None,
-                "openai_api_key": api_key,
-            },
-            priority=10 - run.priority,
-        )
-    except Exception:
-        await db.refresh(run, with_for_update=True)
-        if run.status == RunStatus.QUEUED:
-            run.status = RunStatus.NEEDS_REVIEW if approving else RunStatus.FAILED
-            run.updated_at = utcnow()
-            await db.commit()
-        raise HTTPException(status_code=503, detail="Could not queue workflow. Check run status.") from None
-
     return WorkflowRunResponse.from_orm_run(run)
 
 
@@ -65,7 +42,7 @@ async def submit_workflow(
     request: WorkflowSubmitRequest,
     db: AsyncSession = Depends(get_db),
     user_id: str = Depends(require_auth),
-    x_openai_key: str | None = Header(default=None),
+    x_openai_key: str | None = Header(default=None, include_in_schema=False),
 ) -> WorkflowRunResponse:
     run_id = generate_run_id()
     WORKFLOW_SUBMISSIONS.labels(input_type=request.input_type).inc()
@@ -77,6 +54,7 @@ async def submit_workflow(
         raw_input=request.raw_input,
         priority=request.priority,
         user_id=user_id,
+        commit=False,
     )
 
     return await _enqueue(db, run, x_openai_key)
@@ -87,7 +65,7 @@ async def retry_workflow(
     run_id: str,
     db: AsyncSession = Depends(get_db),
     user_id: str = Depends(require_auth),
-    x_openai_key: str | None = Header(default=None),
+    x_openai_key: str | None = Header(default=None, include_in_schema=False),
 ) -> WorkflowRunResponse:
     run = await _owned_for_update(db, run_id, user_id)
     if run.status not in (RunStatus.FAILED.value, RunStatus.DEAD_LETTER.value):
@@ -111,7 +89,7 @@ async def approve_workflow(
     approval: Approval | None = None,
     db: AsyncSession = Depends(get_db),
     user_id: str = Depends(require_auth),
-    x_openai_key: str | None = Header(default=None),
+    x_openai_key: str | None = Header(default=None, include_in_schema=False),
 ) -> WorkflowRunResponse:
     """An empty request only approves classification. An action requires its review ID."""
     run = await _owned_for_update(db, run_id, user_id)

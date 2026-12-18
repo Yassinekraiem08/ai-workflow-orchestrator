@@ -7,14 +7,14 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.agents.base_agent import AgentResult
-from app.api import routes_workflows
 from app.config import settings
 from app.core import orchestrator as flow
 from app.db import session
 from app.db.models import Base
 from app.main import app
-from app.services import workflow_service
+from app.services import outbox, workflow_service
 from app.utils.enums import RunStatus
+from app.workers.tasks import run_job
 
 
 def agent_result(**output):
@@ -58,7 +58,6 @@ async def api(monkeypatch):
 
     monkeypatch.setattr(flow.executor, "execute_step", AsyncMock(side_effect=record_step))
     job = Mock()
-    monkeypatch.setattr(routes_workflows.execute_workflow_task, "apply_async", job)
     try:
         async with AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test", headers={"X-API-Key": "test-runner"}
@@ -71,7 +70,8 @@ async def api(monkeypatch):
 
 
 async def worker(job):
-    return await flow.run_workflow(flow.OrchestratorInput(**job.call_args.kwargs["kwargs"]))
+    assert await outbox.dispatch_pending(publish=job) == 1
+    return flow.OrchestratorResult.model_validate(await run_job(job.call_args.kwargs["job_id"]))
 
 
 async def test_approval_bound_to_injected_step_and_cannot_be_reused(api):
@@ -101,7 +101,7 @@ async def test_approval_bound_to_injected_step_and_cannot_be_reused(api):
     assert second["step_id"] == steps[1]["step_id"]
     assert (await client.post(approve, json=body)).status_code == 409
     # A stale task cannot consume, replace or cancel the newer checkpoint.
-    assert (await worker(job)).status == RunStatus.FAILED
+    assert (await run_job(job.call_args.kwargs["job_id"]))["status"] == "ignored"
     assert (await client.post(approve, json={"action_id": second["action_id"]})).status_code == 202
     final = await worker(job)
     assert final.status == RunStatus.COMPLETED and final.steps_completed == 3
@@ -119,12 +119,6 @@ async def test_confidence_approval_cannot_send_and_changed_destination_is_reject
     result = await worker(job)
     assert result.status == RunStatus.NEEDS_REVIEW
     body = {"action_id": json.loads(result.final_output)["action_id"]}
-    job.side_effect = ConnectionError("broker down")
-    assert (await client.post(path + "/approve", json=body)).status_code == 503
-    # Even a delayed copy of the failed broker message cannot authorize delivery.
-    assert (await worker(job)).status == RunStatus.FAILED
-    assert (await client.get(path)).json()["status"] == "needs_review"
-    job.side_effect = None
     assert (await client.post(path + "/approve", json=body)).status_code == 202
     monkeypatch.setattr(settings, "webhook_url", "https://example.invalid/changed")
     assert (await worker(job)).status == RunStatus.FAILED

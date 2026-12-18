@@ -22,13 +22,14 @@ from app.config import settings
 from app.core import executor, orchestrator, state_manager
 from app.db import session
 from app.db.models import Base, ToolCall
-from app.services import llm_service
+from app.services import llm_service, outbox
 from app.services import workflow_service as service
 from app.tools.base import tool_registry
 from app.tools.pagerduty_tool import PagerDutyIncidentTool
 from app.tools.slack_tool import SlackNotificationTool
 from app.tools.webhook_tool import WebhookTool
 from app.utils.exceptions import ToolExecutionError
+from app.workers.tasks import run_job
 
 ROOT = Path(__file__).parent
 SUITE_HASH = "ac77307e969f6ac20e524de633b16ce204ef4891b49410d59a4cffa5a016f045"
@@ -175,16 +176,18 @@ async def exercise_approval(case, receiver, args):
         check(result.status.value, "needs_review", "initial status")
         approved = json.loads(result.final_output)["action_id"]
         if mode != "confidence_only":
-            # Call the actual approval handler and intercept its task at the queue boundary.
-            with patch.object(routes, "execute_workflow_task") as task:
-                async with session.AsyncSessionFactory() as db:
-                    queued = await routes.approve_workflow(
-                        job.run_id, routes.Approval(action_id=approved), db, "fixture", None
-                    )
-                check(queued.status.value, "queued", "approval response")
-                task.apply_async.assert_called_once()
-                job = orchestrator.OrchestratorInput(**task.apply_async.call_args.kwargs["kwargs"])
-            result = await orchestrator.run_workflow(job)
+            async with session.AsyncSessionFactory() as db:
+                queued = await routes.approve_workflow(
+                    job.run_id, routes.Approval(action_id=approved), db, "fixture", None
+                )
+            check(queued.status.value, "queued", "approval response")
+            # Intercept the publisher, then let the worker claim the real outbox row.
+            published = []
+            await outbox.dispatch_pending(publish=lambda **msg: published.append(msg))
+            check(len(published), 1, "published jobs")
+            result = orchestrator.OrchestratorResult.model_validate(
+                await run_job(published[0]["job_id"])
+            )
             if mode == "two_steps":
                 check(
                     json.loads(result.final_output)["action_id"] != approved, True, "fresh approval"

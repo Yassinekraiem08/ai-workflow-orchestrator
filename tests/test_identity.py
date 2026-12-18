@@ -1,4 +1,5 @@
 """HTTP ownership checks with the real auth and persistence code, without a worker."""
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -30,7 +31,7 @@ async def api(monkeypatch):
 
     monkeypatch.setitem(app.dependency_overrides, get_db, session)
     try:
-        with patch("app.api.routes_workflows.execute_workflow_task") as job:
+        with patch("app.workers.tasks.execute_workflow_task") as job:
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 yield client, sessions, job
     finally:
@@ -53,7 +54,7 @@ async def test_same_owner_across_auth_methods_and_read_only_status(api, submit_b
         "/workflows/submit", headers=create, json={"input_type": "log", "raw_input": "ERROR"}
     )
     assert result.status_code == 202
-    job.apply_async.assert_called_once()
+    job.apply_async.assert_not_called()
     assert FIRST not in result.text
     run_id = result.json()["run_id"]
     async with sessions() as db:
@@ -88,3 +89,28 @@ async def test_other_owner_or_ambiguous_legacy_run_is_inaccessible(api):
                 assert response.status_code == 404, (suffix, response.text)
         redis.assert_not_awaited()
     job.apply_async.assert_not_called()
+
+
+@pytest.mark.parametrize("offline", [True, False])
+async def test_stream_reports_dead_letter_even_if_redis_is_stale_or_down(api, monkeypatch, offline):
+    from app.db import session
+
+    client, sessions, _ = api
+    monkeypatch.setattr(session, "AsyncSessionFactory", sessions)
+    async with sessions() as db:
+        run = await workflow_service.create_run(
+            db, "interrupted", "log", "synthetic", 1, auth_service.identity_for_key(FIRST)
+        )
+        await workflow_service.update_run_status(db, run.id, RunStatus.DEAD_LETTER)
+    with (
+        patch("app.api.routes_runs.state_manager.get_status", return_value=RunStatus.RUNNING),
+        patch("app.api.routes_runs.state_manager.get_context", new_callable=AsyncMock) as context,
+    ):
+        if offline:
+            context.side_effect = ConnectionError("offline")
+        else:
+            context.return_value = {"completed_steps": [{"step_name": "inspect"}]}
+        async with asyncio.timeout(3):
+            response = await client.get("/workflows/interrupted/stream", headers={"X-API-Key": FIRST})
+    assert 'event: done\ndata: {"status": "dead_letter"}' in response.text
+    assert ("event: step_completed" in response.text) is not offline

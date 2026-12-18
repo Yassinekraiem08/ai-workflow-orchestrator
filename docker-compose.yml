@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: workflow_db
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -18,7 +18,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -54,10 +54,32 @@ services:
         condition: service_healthy
     volumes:
       - .:/app
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8000/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  dispatcher:
+    build: .
+    command: python -m app.workers.dispatcher
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/workflow_db
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - .:/app
 
   worker:
+    restart: unless-stopped
     build: .
-    command: celery -A app.workers.celery_app worker --loglevel=info -Q workflows,retries,dead_letter --concurrency=4
+    command: celery -A app.workers.celery_app worker --loglevel=info -Q workflows --concurrency=${WORKER_CONCURRENCY:-4}
     env_file: .env
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/workflow_db
@@ -67,9 +89,7 @@ services:
       OTEL_ENABLED: "true"
       OTLP_ENDPOINT: http://jaeger:4318/v1/traces
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
+      api:
         condition: service_healthy
     volumes:
       - .:/app

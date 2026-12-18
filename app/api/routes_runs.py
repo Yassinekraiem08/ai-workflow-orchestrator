@@ -3,10 +3,13 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from redis.exceptions import RedisError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_auth, require_owner
 from app.core import state_manager
+from app.db import session
 from app.db.models import WorkflowRun
 from app.db.schemas import WorkflowRunResponse, WorkflowStepResponse, WorkflowStepsResponse
 from app.db.session import get_db
@@ -86,22 +89,33 @@ async def stream_workflow(run: WorkflowRun = Depends(_owned_run)) -> StreamingRe
       curl -N -H "Authorization: Bearer <token>" \\
            http://localhost:8000/workflows/{run_id}/stream
     """
-    run_id = run.id
+    run_id, owner = run.id, run.user_id
 
     async def event_generator():
         yield _sse("connected", {"run_id": run_id})
 
         last_step_count = 0
         last_status: RunStatus | None = None
-        timeout_seconds = 300  # 5-minute max stream
-        elapsed = 0
-
-        while elapsed < timeout_seconds:
-            await asyncio.sleep(1)
-            elapsed += 1
-
-            status = await state_manager.get_status(run_id)
-            context = await state_manager.get_context(run_id)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 300
+        while loop.time() < deadline:
+            # A crashed worker cannot write terminal state to Redis. Read the
+            # durable status using a short session, never held over a yield.
+            async with session.AsyncSessionFactory() as db:
+                value = await db.scalar(
+                    select(WorkflowRun.status).where(
+                        WorkflowRun.id == run_id, WorkflowRun.user_id == owner
+                    )
+                )
+            if value is None:
+                yield _sse("done", {"status": "unavailable"})
+                return
+            status = RunStatus(value)
+            try:
+                async with asyncio.timeout(1):
+                    context = await state_manager.get_context(run_id)
+            except (RedisError, OSError):
+                context = {}
 
             # Push any newly completed steps
             completed_steps = context.get("completed_steps", [])
@@ -111,13 +125,14 @@ async def stream_workflow(run: WorkflowRun = Depends(_owned_run)) -> StreamingRe
                 last_step_count = len(completed_steps)
 
             # Push status change
-            if status and status != last_status:
+            if status != last_status:
                 yield _sse("status_changed", {"status": status.value})
                 last_status = status
 
                 if status in _TERMINAL:
                     yield _sse("done", {"status": status.value})
                     return
+            await asyncio.sleep(1)
 
         # Timed out
         yield _sse("done", {"status": "timeout", "message": "Stream exceeded 5-minute limit"})

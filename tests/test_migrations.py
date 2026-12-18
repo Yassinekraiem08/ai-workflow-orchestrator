@@ -21,8 +21,8 @@ def test_migration_upgrade_and_downgrade():
         command.upgrade(alembic_cfg, "head")
 
     tables = set(inspect(engine).get_table_names())
-    assert {"workflow_runs", "workflow_steps", "tool_calls", "llm_traces"}.issubset(tables), (
-        f"Expected all 4 tables after upgrade, got: {tables}"
+    assert {"workflow_runs", "workflow_steps", "tool_calls", "llm_traces", "workflow_outbox"}.issubset(tables), (
+        f"Expected all 5 tables after upgrade, got: {tables}"
     )
 
     # Run downgrade back to base (empty schema)
