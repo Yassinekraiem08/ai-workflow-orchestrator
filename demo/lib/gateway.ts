@@ -34,13 +34,14 @@ const prompt = [
   "P1 means an active outage or severe widespread impact. P2 means urgent but limited impact. P3 means routine or insufficient evidence.",
   "Propose just one action: pagerduty_incident for an outage, slack_notification for internal coordination, webhook for automation, email_draft for a customer reply, or none for unclear, irrelevant or unsafe requests.",
   "Use a short title (up to 78 characters), an evidence-based reason (up to 300) and a message (up to 500) to review before the proposed action. For none, explain what information is missing.",
-  "No action has been taken. Never state or imply that a page, refund, fix or message has already been issued. Use plain text.",
+  "No action has been taken. Never state or imply that a page, refund, fix or message has already been issued. Use plain text inside fields.",
+  'Return ONLY a JSON object with exactly six string fields: "kind" (ticket, email or log), "priority" (P1, P2 or P3), "title", "reason", "action" (one exact action name from the list above) and "message". No prose or markdown outside the JSON. Keep each text field to one short sentence.',
 ].join("\n");
 
 function parseProposal(content: unknown): Omit<Proposal, "model" | "latencyMs"> | null {
   if (typeof content !== "string") return null;
   let plan;
-  try { plan = JSON.parse(content); } catch { return null; }
+  try { plan = JSON.parse(content.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1")); } catch { return null; }
   if (!plan || Object.keys(plan).length !== schema.required.length ||
       !kinds.includes(plan.kind) || !priorities.includes(plan.priority) || !actions.includes(plan.action)) {
     return null;
@@ -152,7 +153,7 @@ export function createPlanner({ getToken, fetchImpl = fetch, now = Date.now }: D
         ...options, method: "POST",
         headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
         body: JSON.stringify({
-          model: MODEL, temperature: 0, max_tokens: 480, reasoning: { effort: "none" },
+          model: MODEL, temperature: 0, max_tokens: 720, reasoning: { effort: "none" },
           messages: [{ role: "system", content: prompt }, { role: "user", content: input }],
           response_format: { type: "json_schema", json_schema: { name: "incident_plan", strict: true, schema } },
         }),
@@ -162,6 +163,15 @@ export function createPlanner({ getToken, fetchImpl = fetch, now = Date.now }: D
       const latencyMs = Math.round(performance.now() - started);
       const proposal = parseProposal(choice?.message?.content);
       if (!proposal || choice.finish_reason === "length") {
+        // Report only the shape of the problem, never model output or incident text.
+        let failure = "non-json";
+        try {
+          const raw = JSON.parse(choice?.message?.content);
+          failure = Object.keys(raw).length !== 6 ? "field count" :
+            !kinds.includes(raw.kind) ? "kind" : !priorities.includes(raw.priority) ? "priority" :
+            !actions.includes(raw.action) ? "action" : "text limits";
+        } catch { /* Not a JSON object. */ }
+        console.warn("Rejected incident proposal", choice?.finish_reason === "length" ? "truncated" : failure);
         return reply(422, { error: "The model returned an invalid plan. Try a shorter incident." });
       }
       return reply(200, { ...proposal, model: MODEL, latencyMs });
