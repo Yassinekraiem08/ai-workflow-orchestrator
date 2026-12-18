@@ -5,6 +5,7 @@ from celery import Task
 from app.config import settings
 from app.core.orchestrator import OrchestratorInput, run_workflow
 from app.core.state_manager import reset_redis_client
+from app.services.cache_service import reset_cache_client
 from app.services.llm_service import reset_llm_client
 from app.services.logging_service import get_logger
 from app.services.telemetry_service import get_tracer
@@ -22,7 +23,16 @@ _tracer = get_tracer(__name__)
     default_retry_delay=settings.celery_retry_delay_seconds,
     queue="workflows",
 )
-def execute_workflow_task(self: Task, run_id: str, input_type: str, raw_input: str, priority: int = 5, skip_confidence_check: bool = False, openai_api_key: str | None = None) -> dict:
+def execute_workflow_task(
+    self: Task,
+    run_id: str,
+    input_type: str,
+    raw_input: str,
+    priority: int = 5,
+    skip_confidence_check: bool = False,
+    openai_api_key: str | None = None,
+    approved_action_id: str | None = None,
+) -> dict:
     """
     Celery task that drives a full workflow run.
     Uses asyncio.run() to bridge sync Celery and async orchestrator.
@@ -45,10 +55,12 @@ def execute_workflow_task(self: Task, run_id: str, input_type: str, raw_input: s
                 raw_input=raw_input,
                 priority=priority,
                 skip_confidence_check=skip_confidence_check,
+                approved_action_id=approved_action_id,
                 openai_api_key=openai_api_key,
             )
             reset_redis_client()
             reset_llm_client()
+            reset_cache_client()
             result = asyncio.run(run_workflow(orchestrator_input))
             log.info("celery_task_completed", status=result.status)
             return result.model_dump()

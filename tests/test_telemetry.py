@@ -4,10 +4,13 @@ Uses local TracerProvider + InMemorySpanExporter — no real OTLP endpoint neede
 no global provider manipulation.
 """
 
+from unittest.mock import patch
+
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.sdk.trace.sampling import ALWAYS_ON
 from opentelemetry.trace import StatusCode
 
 from app.services.telemetry_service import get_current_trace_id, record_span
@@ -16,7 +19,8 @@ from app.services.telemetry_service import get_current_trace_id, record_span
 def _make_tracer(name: str = "test"):
     """Creates an isolated tracer with an InMemorySpanExporter. Returns (tracer, exporter)."""
     exporter = InMemorySpanExporter()
-    provider = TracerProvider()
+    # Local assertions must not depend on the host's OTEL_TRACES_SAMPLER.
+    provider = TracerProvider(sampler=ALWAYS_ON)
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     return provider.get_tracer(name), exporter
 
@@ -99,7 +103,8 @@ class TestSetupTelemetry:
 
     def test_setup_with_exporter_creates_provider(self):
         from app.services.telemetry_service import setup_telemetry_with_exporter
-        exporter = InMemorySpanExporter()
-        provider = setup_telemetry_with_exporter(exporter)
-        assert provider is not None
-        assert type(provider).__name__ == "TracerProvider"
+        # OpenTelemetry only permits setting the global provider once per process.
+        with patch("opentelemetry.trace.set_tracer_provider") as register:
+            provider = setup_telemetry_with_exporter(InMemorySpanExporter())
+        assert isinstance(provider, TracerProvider)
+        register.assert_called_once_with(provider)

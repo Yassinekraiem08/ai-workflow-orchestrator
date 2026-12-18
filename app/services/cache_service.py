@@ -7,12 +7,12 @@ is semantically similar (cosine similarity ≥ threshold) to a previously
 completed run, the cached output is returned immediately — skipping the entire
 LLM pipeline.
 
-This reduces cost and latency dramatically for repeated or near-duplicate
-inputs (e.g. the same alert firing multiple times, similar customer complaints).
+Reuse skips a new plan. This is disabled by default, and should only be enabled
+for read-only tasks where reusing a previous answer is acceptable.
 
 Architecture:
-  - Embeddings are stored as JSON in Redis hashes under key `semcache:{run_id}`
-  - A Redis list `semcache:index` maintains the rolling window of run_ids
+  - Embeddings are stored as JSON in Redis hashes under key `semcache:v2:{run_id}`
+  - A Redis list `semcache:v2:index` maintains the rolling window of run_ids
   - Cosine similarity is computed in Python (no vector DB required)
   - All operations are O(N) where N ≤ semantic_cache_max_entries (default 500)
 
@@ -31,8 +31,8 @@ from app.services.logging_service import get_logger
 
 logger = get_logger(__name__)
 
-_INDEX_KEY = "semcache:index"
-_ENTRY_PREFIX = "semcache:"
+_INDEX_KEY = "semcache:v2:index"
+_ENTRY_PREFIX = "semcache:v2:"
 
 _redis_client: aioredis.Redis | None = None
 

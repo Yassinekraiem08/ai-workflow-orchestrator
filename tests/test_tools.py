@@ -1,9 +1,10 @@
 """
-Tool unit tests. No LLM calls needed — tools are pure functions.
+Tool unit tests use local fixtures and mocked HTTP responses.
 """
 
 import pytest
 
+from app.config import settings
 from app.tools.database_tool import DatabaseQueryTool
 from app.tools.email_tool import EmailDraftTool
 from app.tools.log_tool import LogAnalysisTool
@@ -71,6 +72,8 @@ class TestEmailDraftTool:
         })
         assert result.success is True
         assert "escalat" in result.output["body"].lower()
+        assert "has been escalated" not in result.output["body"]
+        assert result.output["sent"] is False
 
     async def test_invalid_arguments(self):
         tool = EmailDraftTool()
@@ -99,14 +102,23 @@ class TestDatabaseQueryTool:
 
     async def test_query_recent_errors(self):
         tool = DatabaseQueryTool()
-        result = await tool.execute({"query_type": "recent_errors"})
+        result = await tool.execute({"query_type": "recent_errors", "limit": 1})
         assert result.success is True
+        assert result.output["source"] == "sample_incidents"
+        assert result.output["record_count"] == len(result.output["records"]) == 1
 
     async def test_unknown_query_type(self):
         tool = DatabaseQueryTool()
         result = await tool.execute({"query_type": "unknown_type"})
         assert result.success is False
         assert result.error is not None
+
+
+@pytest.fixture(autouse=True)
+def endpoints(monkeypatch):
+    monkeypatch.setattr(settings, "webhook_url", "https://hooks.example.com/alert")
+    monkeypatch.setattr(settings, "slack_webhook_url", "https://hooks.slack.com/services/test")
+    monkeypatch.setattr(settings, "pagerduty_routing_key", "test-only")
 
 
 @pytest.mark.asyncio
@@ -123,10 +135,9 @@ class TestWebhookTool:
         mock_client.__aexit__ = AsyncMock(return_value=None)
         mock_client.post = AsyncMock(return_value=mock_response)
 
-        with patch("app.tools.webhook_tool.httpx.AsyncClient", return_value=mock_client):
+        with patch("app.tools.delivery.httpx.AsyncClient", return_value=mock_client):
             tool = WebhookTool()
             result = await tool.execute({
-                "url": "https://hooks.example.com/alert",
                 "payload": {"severity": "high", "message": "DB timeout"},
             })
 
@@ -146,10 +157,9 @@ class TestWebhookTool:
         mock_client.__aexit__ = AsyncMock(return_value=None)
         mock_client.post = AsyncMock(return_value=mock_response)
 
-        with patch("app.tools.webhook_tool.httpx.AsyncClient", return_value=mock_client):
+        with patch("app.tools.delivery.httpx.AsyncClient", return_value=mock_client):
             tool = WebhookTool()
             result = await tool.execute({
-                "url": "https://hooks.example.com/alert",
                 "payload": {"test": True},
             })
 
@@ -180,10 +190,9 @@ class TestSlackNotificationTool:
 
         from app.tools.slack_tool import SlackNotificationTool
 
-        with patch("app.tools.slack_tool.httpx.AsyncClient", return_value=self._mock_client()):
+        with patch("app.tools.delivery.httpx.AsyncClient", return_value=self._mock_client()):
             tool = SlackNotificationTool()
             result = await tool.execute({
-                "webhook_url": "https://hooks.slack.com/services/test",
                 "message": "DB connection pool exhausted on payment-api",
                 "title": "Critical Alert",
                 "severity": "critical",
@@ -202,10 +211,9 @@ class TestSlackNotificationTool:
         mock_response_body = {"ok": False, "error": "invalid_payload"}
         mock_client = self._mock_client(status_code=400, body=mock_response_body)
 
-        with patch("app.tools.slack_tool.httpx.AsyncClient", return_value=mock_client):
+        with patch("app.tools.delivery.httpx.AsyncClient", return_value=mock_client):
             tool = SlackNotificationTool()
             result = await tool.execute({
-                "webhook_url": "https://hooks.slack.com/services/bad",
                 "message": "test",
             })
 
@@ -224,10 +232,9 @@ class TestSlackNotificationTool:
         mock_client.__aexit__ = AsyncMock(return_value=None)
         mock_client.post = AsyncMock(side_effect=httpx.TimeoutException("timed out"))
 
-        with patch("app.tools.slack_tool.httpx.AsyncClient", return_value=mock_client):
+        with patch("app.tools.delivery.httpx.AsyncClient", return_value=mock_client):
             tool = SlackNotificationTool()
             result = await tool.execute({
-                "webhook_url": "https://hooks.slack.com/services/slow",
                 "message": "alert",
             })
 
@@ -237,7 +244,7 @@ class TestSlackNotificationTool:
     async def test_invalid_arguments(self):
         from app.tools.slack_tool import SlackNotificationTool
         tool = SlackNotificationTool()
-        result = await tool.execute({})  # missing required webhook_url and message
+        result = await tool.execute({})  # missing message
         assert result.success is False
 
 
@@ -263,10 +270,9 @@ class TestPagerDutyIncidentTool:
 
         from app.tools.pagerduty_tool import PagerDutyIncidentTool
 
-        with patch("app.tools.pagerduty_tool.httpx.AsyncClient", return_value=self._mock_client()):
+        with patch("app.tools.delivery.httpx.AsyncClient", return_value=self._mock_client()):
             tool = PagerDutyIncidentTool()
             result = await tool.execute({
-                "routing_key": "abc123routingkey",
                 "summary": "payment-api DB connection pool exhausted",
                 "severity": "critical",
                 "action": "trigger",
@@ -285,11 +291,10 @@ class TestPagerDutyIncidentTool:
         from app.tools.pagerduty_tool import PagerDutyIncidentTool
 
         resolve_body = {"status": "success", "message": "Event processed", "dedup_key": "run_abc123"}
-        with patch("app.tools.pagerduty_tool.httpx.AsyncClient",
+        with patch("app.tools.delivery.httpx.AsyncClient",
                    return_value=self._mock_client(status_code=202, body=resolve_body)):
             tool = PagerDutyIncidentTool()
             result = await tool.execute({
-                "routing_key": "abc123routingkey",
                 "summary": "payment-api recovered",
                 "severity": "info",
                 "action": "resolve",
@@ -307,10 +312,9 @@ class TestPagerDutyIncidentTool:
         error_body = {"status": "invalid event", "message": "Invalid routing key"}
         mock_client = self._mock_client(status_code=400, body=error_body)
 
-        with patch("app.tools.pagerduty_tool.httpx.AsyncClient", return_value=mock_client):
+        with patch("app.tools.delivery.httpx.AsyncClient", return_value=mock_client):
             tool = PagerDutyIncidentTool()
             result = await tool.execute({
-                "routing_key": "bad_key",
                 "summary": "test incident",
             })
 
@@ -320,5 +324,5 @@ class TestPagerDutyIncidentTool:
     async def test_invalid_arguments(self):
         from app.tools.pagerduty_tool import PagerDutyIncidentTool
         tool = PagerDutyIncidentTool()
-        result = await tool.execute({})  # missing required routing_key and summary
+        result = await tool.execute({})  # missing summary
         assert result.success is False

@@ -1,33 +1,35 @@
 # Orchestrator reference
 
-[Local setup](../README.md#run-locally) · [Architecture](#architecture) · [API](#api) · [Recovery](#recovery) · [Configuration](#configuration) · [Evaluation](#evaluation) · [Tests](#tests) · [Limitations](#limitations)
+[Setup](../README.md) · [API](#api) · [Human review](#human-review) · [Recovery](#recovery) · [Configuration](#configuration) · [Evaluation](#evaluation) · [Tests](#tests)
+
+The [public sandbox](https://ai-workflow-orchestrator.vercel.app/) is a separate [Next.js app](../demo/). Its sample incidents simulate execution. Optional AI triage sends a synthetic incident to [Vercel AI Gateway](../demo/lib/gateway.ts) only when the selected model lists zero input and output prices. The site makes no calls to the AWS backend or notification services.
+
+The Python service below can make real requests and incur provider charges. Use synthetic inputs and dedicated test integrations.
 
 ## Architecture
 
-1. [FastAPI](../app/api/routes_workflows.py) validates the request, creates a run and queues a Celery task. The client receives a run ID and can disconnect.
-2. A [worker](../app/workers/tasks.py) starts the [orchestrator](../app/core/orchestrator.py). The input check can stop the run before classification. With optional semantic caching enabled, a match can return a previous result without repeating tool calls.
-3. The classifier picks a route and reports confidence. Low confidence puts the run in `needs_review`. Otherwise, the [planner](../app/core/planner.py) turns the plan into step records.
-4. The [executor](../app/core/executor.py) runs each step with context from the earlier steps. A step can request a revised plan. The replanner can insert new steps up to the configured depth.
-5. The worker combines step summaries and marks the run complete. The optional [judge](../app/services/judge_service.py) scores the result afterward. A completed run can contain skipped steps.
+1. [FastAPI](../app/api/routes_workflows.py) creates a run in PostgreSQL, queues it with Celery and returns its ID.
+2. The [worker](../app/workers/tasks.py) runs the [orchestrator](../app/core/orchestrator.py). A safety check can stop processing. An optional cache hit can return a prior answer before classification.
+3. The classifier chooses a route. Low confidence pauses the run. The [planner](../app/core/planner.py) saves each step, and the replanner can insert steps as new evidence arrives.
+4. The [executor](../app/core/executor.py) runs tools. Every webhook, Slack notification and PagerDuty action requires a separate decision. The worker summarizes those actions from their receipts.
+5. The worker combines step summaries. An optional [judge](../app/services/judge_service.py) scores the output after completion. Check for skipped steps before relying on a summary.
 
 ### State and storage
 
-[Redis](../app/core/state_manager.py) holds the status and shared step context used by the event stream. The [PostgreSQL models](../app/db/models.py) retain four kinds of records.
+[PostgreSQL](../app/db/models.py) holds the authoritative run status. [Redis](../app/core/state_manager.py) supplies progress events and shared step context, which can lag or expire after 24 hours. Reading a run never overwrites it from Redis. See the [worker notes](writeup.md) for connection handling.
 
-| Table | Inspect it for |
+| Table | What it records |
 | --- | --- |
-| `workflow_runs` | Original request, status, priority and final response |
-| `workflow_steps` | Planned order, input, output and per-step status |
-| `tool_calls` | Arguments, tool output, success flag and latency |
+| `workflow_runs` | Owner, request, priority, status, pending review or final response |
+| `workflow_steps` | Step IDs, inputs, outputs, failures and timing |
+| `tool_calls` | Tool outcomes and latency, including a reservation before sending a notification |
 | `llm_traces` | Agent, model, token counts, latency and estimated cost |
-
-The two stores can diverge if a worker stops between writes. The [run endpoint](../app/api/routes_runs.py) checks Redis when reading a run and updates PostgreSQL if the statuses differ. See [the worker notes](writeup.md) for the lifetime of database connections across tasks.
 
 ## API
 
-Use [Swagger UI](http://localhost:8000/docs) to inspect response models. Commands below assume you have set `BASE`, `API_KEY` and `RUN_ID` as in the [local example](../README.md#run-locally).
+Follow [local setup](../README.md) and open [Swagger UI](http://localhost:8000/docs). These Bash examples use Python 3. Set `BASE=http://localhost:8000`, `API_KEY` to one configured application key and `RUN_ID` to the ID returned by submission.
 
-Workflow routes accept `X-API-Key` or a bearer token. To use a token, exchange a local API key and pass `Authorization: Bearer $TOKEN` in subsequent requests.
+Workflow routes accept `X-API-Key` or a bearer token issued for the same key. To exchange a key and read a run, use
 
 ```bash
 TOKEN=$(curl -fsS -X POST "$BASE/auth/token" -H "X-API-Key: $API_KEY" | \
@@ -35,143 +37,138 @@ TOKEN=$(curl -fsS -X POST "$BASE/auth/token" -H "X-API-Key: $API_KEY" | \
 curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/workflows/$RUN_ID"
 ```
 
+[Authentication](../app/services/auth_service.py) derives the owner ID from the full key. Anyone sharing a key shares its runs. The [read routes](../app/api/routes_runs.py), review queue, retries and approvals check this identity. Another owner's run returns HTTP 404.
+
+**Upgrading an existing database.** Old prefix-only tokens are invalid. Exchange a current key for a new token. Old rows with a raw key, a truncated prefix or no owner are inaccessible through these routes. There is no automatic reassignment. Rotate any key previously stored in plaintext. Removing a key invalidates its tokens, and a replacement key has a new owner ID. See [identity tests](../tests/test_identity.py).
+
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | `/auth/token` | Exchange a configured API key for a JWT |
-| POST | `/workflows/submit` | Queue a job and return HTTP 202 with its run ID |
-| GET | `/workflows/{run_id}` | Read current status and final output |
-| GET | `/workflows/{run_id}/steps` | Inspect each step, including skipped steps |
-| GET | `/workflows/{run_id}/stream` | Subscribe to server-sent events |
-| GET | `/workflows/review-queue` | List runs waiting for review |
-| POST | `/workflows/{run_id}/approve` | Requeue a reviewed run and bypass the confidence check |
-| POST | `/workflows/{run_id}/retry` | Reset and requeue a failed or dead-letter run |
-| GET | `/health` | Check whether the API responds |
-| GET | `/metrics` | Read aggregate metrics from PostgreSQL |
+| POST | `/auth/token` | Exchange an application key for a JWT |
+| POST | `/workflows/submit` | Queue a job and receive HTTP 202 with the run ID |
+| GET | `/workflows/{run_id}` | Read persisted status and output |
+| GET | `/workflows/{run_id}/steps` | Inspect arguments, receipts and errors |
+| GET | `/workflows/{run_id}/stream` | Subscribe to progress events |
+| GET | `/workflows/review-queue` | List your pending decisions |
+| POST | `/workflows/{run_id}/approve` | Approve one classification or one specific action |
+| POST | `/workflows/{run_id}/retry` | Restart a failed or dead-letter run |
+| GET | `/health` | Check that the API responds |
+| GET | `/metrics` | Read system-wide aggregates |
 | GET | `/metrics/prometheus` | Scrape API metrics |
 
-The [request model](../app/db/schemas.py) accepts an `input_type` from [workflows.yml](../workflows.yml), `raw_input` of 1–10,000 characters and an optional `priority` of 1–10. Priority defaults to 5. The submission handler sends `10 - priority` to Celery. Verify actual processing order under load with your broker before relying on it for urgent work.
+The [submission schema](../app/db/schemas.py) accepts an `input_type` from [workflows.yml](../workflows.yml), `raw_input` of 1–10,000 characters and a `priority` of 1–10, default 5. The API passes `10 - priority` to Celery. Broker scheduling determines actual order.
 
-The event stream emits `connected`, `step_completed`, `status_changed` and `done`. The stream has a five-minute limit. If it times out, check the run endpoint. It does not stream individual model tokens.
+The event stream emits `connected`, `step_completed`, `status_changed` and `done`. It closes at review, a terminal status or a five-minute timeout. Read the persisted status after reconnecting.
 
 ### Human review
 
-When a request reaches `needs_review`, inspect the queue and confirm the chosen ID and intended actions before approving it. Approval starts another execution and can cause external requests.
+Inspect the queue and the selected run first.
 
 ```bash
-curl -fsS -H "X-API-Key: $API_KEY" "$BASE/workflows/review-queue"
+curl -fsS -H "X-API-Key: $API_KEY" "$BASE/workflows/review-queue" | python3 -m json.tool
+curl -fsS -H "X-API-Key: $API_KEY" "$BASE/workflows/$RUN_ID" | python3 -m json.tool
 ```
 
-After reviewing the selected request, approve it using its run ID.
+**Classification.** If `status` is `needs_review` and `final_output` is null, an empty POST to `/workflows/{run_id}/approve` requeues classification with the confidence check bypassed. Every external action still requires its own approval.
+
+**Notification.** When `needs_review` contains a JSON string in `final_output`, inspect the exact step. The command below prints the pending action ID, tool and arguments. Check the destination in the worker configuration separately. Its credentials stay off the review screen.
 
 ```bash
-curl -fsS -X POST -H "X-API-Key: $API_KEY" "$BASE/workflows/$RUN_ID/approve"
+curl -fsS -H "X-API-Key: $API_KEY" "$BASE/workflows/$RUN_ID" | python3 -c '
+import json, sys
+run = json.load(sys.stdin)
+if run["status"] != "needs_review" or not run["final_output"]:
+    sys.exit("No pending notification.")
+print(json.dumps(json.loads(run["final_output"]), indent=2))'
+curl -fsS -H "X-API-Key: $API_KEY" "$BASE/workflows/$RUN_ID/steps" | python3 -m json.tool
 ```
+
+Match `step_id` in both responses and check `input_data.tool_arguments`. To authorize that single action, copy its `action_id` at the prompt. This can send a real request.
+
+```bash
+read -r -p "Reviewed action ID: " ACTION_ID
+if [[ "$ACTION_ID" =~ ^[0-9a-f]{64}$ ]]; then
+  curl -fsS -X POST "$BASE/workflows/$RUN_ID/approve" \
+    -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+    --data "{\"action_id\":\"$ACTION_ID\"}"
+fi
+```
+
+HTTP 202 means the task was queued. The worker checks the run, step, arguments and destination before resuming the saved plan. A changed payload or destination fails the run. A stale ID or missing action approval returns HTTP 409 at the API. A subsequent action, including one added by replanning, pauses again. [Approval tests](../tests/test_approval.py) exercise this sequence.
 
 ## Recovery
 
-| Symptom | What happens | Where to look |
+For an external action, inspect `output_data.tool_result.output.delivery` on the step, along with `error_message`. The [delivery code](../app/tools/delivery.py) distinguishes four outcomes.
+
+| Outcome | Interpretation | Next step |
 | --- | --- | --- |
-| Tool raises a retryable exception | Up to three attempts by default, with waits of one and two seconds. A returned `success=false` is logged and returned directly. | [Executor](../app/core/executor.py) |
-| Step enters fallback | The step is marked `skipped` and the plan can continue. | [Fallback agent](../app/agents/fallback_agent.py) |
-| Agent cannot produce a valid response | The base agent allows up to two retries for handled errors. | [Agent loop](../app/agents/base_agent.py) |
-| Exception escapes a Celery task | The task retries up to three times with a 30-second delay, then queues a dead-letter task. A normal return with status `failed` does not trigger this exception path. | [Task wrapper](../app/workers/tasks.py) |
-| Job stays queued | Check the worker log, broker URL and whether the worker listens to `workflows`. | [Worker configuration](../app/workers/celery_app.py) |
+| `accepted` | A webhook returned 2xx, or Slack or PagerDuty also acknowledged the request in its body. | Verify any downstream effect with the receiving service. |
+| `not_sent` | Configuration blocked the request or the connection failed before sending. | Check the configured destination and attempt count. |
+| `rejected` | The receiver returned an error or an invalid acknowledgment. | Inspect the response status and the receiving service. |
+| `unknown` | A send may have occurred. A lost receipt or interrupted worker can leave this state. | Reconcile with the destination before attempting a new delivery. |
 
-Before retrying a failed or dead-letter run, inspect the step history for notifications or other actions that could happen twice. Retry starts the workflow again.
+Only connection and connection-pool failures before a send trigger automatic notification retries. Default waits are one and two seconds. A rejection or read timeout stops the run. A database write failure can also leave a reservation without a final receipt.
 
-```bash
-curl -fsS -X POST -H "X-API-Key: $API_KEY" "$BASE/workflows/$RUN_ID/retry"
-```
+Before sending, the [executor](../app/core/executor.py) reserves a record keyed by run ID, tool, configured destination and normalized arguments. A repeated action in the same run reuses that record, including a failed or unknown outcome. Changing the step ID or timeout alone does not send again. A new run, different destination or changed payload can send again. This offers no guarantee of exactly-once delivery.
+
+- A failed tool stops the run. A [fallback](../app/agents/fallback_agent.py) after a synthesis error can mark a step `skipped` and allow the plan to continue.
+- An exception escaping [the Celery task](../app/workers/tasks.py) triggers up to three retries by default, 30 seconds apart, then a dead-letter task. A normal return of `failed` does not trigger Celery retries.
+- After checking the step history, POST to `/workflows/{run_id}/retry` to restart a failed or dead-letter run. The run ID stays the same. The planner can choose a different action, which needs a new approval.
 
 ## Configuration
 
-Start with [.env.example](../.env.example). [Settings](../app/config.py) define the defaults and [Compose](../docker-compose.yml) overrides the database, Redis and tracing addresses inside the containers.
+Start with [.env.example](../.env.example) and [settings](../app/config.py). [Compose](../docker-compose.yml) sets the database, Redis and tracing endpoints inside containers.
 
 | Setting | Local behavior |
 | --- | --- |
-| `OPENAI_API_KEY` | Provider key for model calls. Keep it separate from the local application keys. |
-| `API_KEYS`, `JWT_SECRET` | Comma-separated application keys and a signing secret. Replace the development values. |
-| `DATABASE_URL` | Async PostgreSQL URL. Compose exposes PostgreSQL on host port 5433 and uses port 5432 inside its network. |
+| `OPENAI_API_KEY` | Provider key for model calls. Keep it separate from application keys. |
+| `API_KEYS`, `JWT_SECRET` | Comma-separated application keys and a signing secret. Replace the development values with long random secrets. |
+| `WEBHOOK_URL`, `SLACK_WEBHOOK_URL`, `PAGERDUTY_ROUTING_KEY` | Optional test integrations. Empty values block sending. The planner cannot supply these credentials or choose the endpoint. |
+| `DATABASE_URL` | PostgreSQL on host port 5433 in Compose, port 5432 inside its network. |
 | `REDIS_URL`, `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` | Use the Redis service name inside Compose. |
-| `LLM_MODEL_FAST`, `LLM_MODEL_STRONG` | Default model settings are `gpt-4o-mini` and `gpt-4o`. |
-| `CONFIDENCE_THRESHOLD` | The default review threshold is 0.65. Tune against labeled examples from your domain. |
-| `MAX_REPLAN_DEPTH` | Up to two plan revisions by default. |
-| `MAX_TOOL_RETRIES` | Despite the name, this counts total attempts in the tool loop. |
-| `MAX_CELERY_RETRIES`, `CELERY_RETRY_DELAY_SECONDS` | Defaults to three retries, 30 seconds apart. |
-| `ENABLE_SEMANTIC_CACHE`, `SEMANTIC_CACHE_THRESHOLD` | Cache lookup defaults to off. When enabled, the default similarity threshold is 0.92. |
+| `LLM_MODEL_FAST`, `LLM_MODEL_STRONG` | Defaults are `gpt-4o-mini` and `gpt-4o`. |
+| `CONFIDENCE_THRESHOLD`, `MAX_REPLAN_DEPTH` | Review below 0.65 confidence and allow two plan revisions by default. |
+| `MAX_TOOL_RETRIES` | Total attempts, capped between one and five. Default three. |
+| `MAX_CELERY_RETRIES`, `CELERY_RETRY_DELAY_SECONDS` | Default three retries, 30 seconds apart. |
+| `ENABLE_SEMANTIC_CACHE`, `SEMANTIC_CACHE_THRESHOLD` | Off by default. The optional cache uses a 0.92 similarity threshold. Multiple configured keys disable it. Runs resumed for notification approval skip cache storage. |
 | `ENABLE_JUDGE`, `ENABLE_SAFETY_CHECK` | Both default to on. |
-| `OTEL_ENABLED`, `OTLP_ENDPOINT` | Compose enables tracing and points the exporter at Jaeger. |
+| `OTEL_ENABLED`, `OTLP_ENDPOINT` | Compose enables Jaeger tracing. |
 
 ### Database and workers
 
-The Compose API runs `alembic upgrade head` before starting FastAPI. Inspect the [revision history](../alembic/versions/) and compare the current schema before resolving any migration conflict.
+The API runs [Alembic migrations](../alembic/versions/) at startup. Compose starts the worker with concurrency four and listens on `workflows`, `retries` and `dead_letter`. PostgreSQL uses a persistent volume. Redis has no dedicated persistent volume.
 
 ```bash
 docker compose exec api alembic current
-docker compose exec api alembic history --verbose
 docker compose logs worker
 docker compose exec worker celery -A app.workers.celery_app inspect active_queues
 ```
 
-After editing a model, generate a revision in a development checkout, inspect the generated migration and test it on a disposable database before applying it elsewhere.
-
-```bash
-alembic revision --autogenerate -m "describe the schema change"
-alembic upgrade head
-```
-
-Compose starts the worker with concurrency four and listens on `workflows`, `retries` and `dead_letter`. The supplied Compose configuration persists database data in a volume. Plan Redis persistence separately if you need to retain queued work across restarts. For AWS infrastructure, see [deployment notes](aws-deployment.md) and [Terraform](../terraform/).
-
-### Inspect a live run
-
-- Use the run ID to correlate `docker compose logs api worker` with spans in [Jaeger](http://localhost:16686).
-- Check [Prometheus targets](http://localhost:9090/targets) before diagnosing an empty [Grafana dashboard](http://localhost:3000).
-- In [aggregate metrics](../app/services/metrics_service.py), `success_rate` is the fraction of runs completed, `avg_latency_ms` averages model call times and `total_cost_usd` sums model cost estimates. End-to-end latency also includes queuing, tools and retries.
+Use the run ID to correlate logs with [Jaeger](http://localhost:16686). Check [Prometheus targets](http://localhost:9090/targets) before diagnosing an empty [Grafana dashboard](http://localhost:3000). [AWS deployment notes](aws-deployment.md) describe a separate infrastructure setup.
 
 ## Evaluation
 
-[Workflow evaluation](../scripts/eval.py) submits seven logs, seven emails and six tickets. It submits the batch before polling each run in sequence. Reported polling time omits time spent waiting for earlier runs and can be near zero for work already finished. The [single-prompt script](../scripts/eval_baseline.py) checks the supplied input type and the presence of an action and summary.
+| Check | What it measures |
+| --- | --- |
+| [Notification reliability](../benchmarks/README.md) | Fifty fixed scenarios with scripted responses and mock HTTP. A correct refusal can pass. Timing excludes live network, inference, real backoff and human response. |
+| [Triage cases](../benchmarks/triage/README.md) | Fifty synthetic requests with expected input type, priority and acceptable first actions. The scorer does not judge message quality or delivery. |
+| [Workflow script](../scripts/eval.py) | Twenty live submissions. It stops polling at review and never approves an action. Sequential polling omits time spent waiting for earlier runs. |
+| [Single-prompt script](../scripts/eval_baseline.py) | Checks a supplied input type and required response fields. Its pass rate cannot be compared directly with workflow completion. |
 
-Install the Python dependencies as described under [tests](#tests). Both evaluations can incur provider charges. Use test endpoints for notification tools and keep real incident data out of the examples.
-
-```bash
-EVAL_API_KEY="$API_KEY" EVAL_HOST="$BASE" python scripts/eval.py
-```
-
-The optional single-prompt check reads `OPENAI_API_KEY` from the shell.
-
-```bash
-python scripts/eval_baseline.py
-```
-
-For a fair comparison, label acceptable actions per case and score both systems against the same labels. Record the elapsed time from submission to the terminal state, along with cache settings, retries, model versions and token counts. Keep completion, action correctness and external delivery separate.
-
-## Extending the service
-
-- **Route.** Define the input type, default route and suggested tools in [workflows.yml](../workflows.yml). Restart the API and worker so both reload the configuration. Check validation and route selection with a new example.
-- **Tool.** Implement [BaseTool](../app/tools/base.py) with validated inputs and a `ToolResult`. Register it in the [API](../app/main.py) and [worker](../app/workers/celery_app.py). Update the [tool names](../app/utils/enums.py) and YAML descriptions. Test successful calls, invalid input and failures in [test_tools.py](../tests/test_tools.py).
-- **Agent.** Extend [BaseAgent](../app/agents/base_agent.py). Define its model, prompts, tool schema and parser. Connect it to the orchestration or execution loop and mock the model call in [agent tests](../tests/test_agents.py).
+The two live scripts can incur provider charges. In [aggregate metrics](../app/services/metrics_service.py), `success_rate` means runs completed divided by all runs. `avg_latency_ms` averages recorded model calls. `total_cost_usd` sums their estimates. These fields do not measure incident resolution, end-to-end duration or the provider invoice.
 
 ## Tests
 
-Use a clean Python 3.12 environment to match the [CI workflow](../.github/workflows/ci.yml). The unit suite uses mocks. The live evaluation scripts are separate.
+Use Python 3.12 as in [CI](../.github/workflows/ci.yml). The [delivery](../tests/test_delivery.py), [approval](../tests/test_approval.py) and [ownership](../tests/test_identity.py) checks run without live integrations.
 
 ```bash
 python -m pip install -r requirements.txt
 ruff check .
-pytest tests/ -v                       # Full suite
-pytest tests/test_agents.py -v         # Agent unit tests + failure injection
-pytest tests/test_api.py -v            # API route tests + metrics
-pytest tests/test_tasks.py -v          # Celery retry/dead-letter logic
-pytest tests/test_migrations.py -v     # Alembic upgrade/downgrade on SQLite
-pytest tests/test_auth.py -v           # JWT + API key auth
-pytest tests/test_replanner.py -v      # Re-planning mid-run
-pytest tests/test_telemetry.py -v      # OTel span helpers
+python -m pytest tests/ -q
+python -m benchmarks.run
 ```
 
 ## Limitations
 
-- [Database queries](../app/tools/database_tool.py) use sample records. [Email](../app/tools/email_tool.py) ends at a draft. A generated summary can describe an action the tool never performed.
-- [Slack](../app/tools/slack_tool.py), [PagerDuty](../app/tools/pagerduty_tool.py) and [webhooks](../app/tools/webhook_tool.py) can send real requests. The webhook fallback can return `response_body.status == "simulated"` when a call raises an exception. Confirm delivery at the destination.
-- The [health and metrics routes](../app/api/routes_health.py) have no workflow authentication dependency. The application records a user identifier but does not provide full tenant isolation. Keep the local stack on a trusted development network.
-- The example set covers three input types. Model scores and workflow completion alone cannot establish whether a case was resolved.
+- The [incident lookup](../app/tools/database_tool.py) uses three sample records. The [email tool](../app/tools/email_tool.py) generates a draft and cannot send mail or issue a refund.
+- The API authenticates an owner, who can also approve their own runs. It does not enforce a second reviewer. [Health and aggregate metrics](../app/api/routes_health.py) are public. Keep this development stack on a trusted network.
+- The offline tests use SQLite and mocked dependencies. They do not establish PostgreSQL concurrency behavior, broker reliability or live notification delivery.

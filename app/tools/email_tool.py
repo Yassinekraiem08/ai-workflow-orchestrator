@@ -38,7 +38,7 @@ class EmailDraftTool(BaseTool):
         greeting = _get_greeting(args.tone)
         closing = _get_closing(args.tone)
         escalation = (
-            "\n\nThis matter has been escalated to our senior support team who will follow up within 2 hours."
+            "\n\nWe can escalate this to our senior support team for review."
             if args.include_escalation_note else ""
         )
 
@@ -59,7 +59,8 @@ class EmailDraftTool(BaseTool):
                 "body": body,
                 "tone": args.tone,
                 "word_count": len(body.split()),
-                "draft_status": "ready_to_send",
+                "draft_status": "draft",
+                "sent": False,
             },
             latency_ms=ms_since(start),
         )

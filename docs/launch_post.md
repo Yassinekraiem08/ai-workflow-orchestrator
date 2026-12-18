@@ -1,89 +1,37 @@
-# Launch Posts
+# Launch drafts
 
-## LinkedIn Post
+## LinkedIn
 
----
+If a webhook times out, did the alert go through?
 
-What should happen when an incident triage tool fails halfway through a run? I built an open-source workflow orchestrator to explore when to retry, adjust the plan, or ask a human for help.
+My first version of AI Workflow Orchestrator had a bad answer. It turned a connection error into a simulated HTTP 200. I replaced that fallback with a receipt that distinguishes requests a service accepted, rejected or never received. If the worker loses the response, it records the outcome as unknown and stops.
 
-**How it works**
+The worker also pauses before sending. A reviewer sees the proposed action and payload. If the planner adds another notification later, that action needs a separate decision.
 
-- Classifies incoming work (logs, tickets, emails) with a confidence score
-- Plans a multi-step execution strategy
-- Parses logs, looks up sample incidents, and drafts email responses
-- Dynamically replans mid-run when a step reveals something unexpected
-- Routes low-confidence cases to a human review queue instead of guessing
-- Retries individual tool calls separately from Celery tasks and records failed steps
+I tested this with [50 offline scenarios](../benchmarks/README.md), including lost receipts, repeated tasks and declined requests. The [public sandbox](https://ai-workflow-orchestrator.vercel.app/) lets you try triage and simulate a failure without paging anyone.
 
-The evaluation uses 20 logs, emails, and support tickets. A run can finish even if a tool failed and the workflow skipped a step. That makes the step history as useful as the final status when debugging a run.
+[Source and setup](https://github.com/Yassinekraiem08/ai-workflow-orchestrator)
 
-**Stack**
+## Show HN
 
-FastAPI · Celery · Redis · PostgreSQL · OpenTelemetry · Prometheus · Grafana · Docker Compose · AWS ECS Fargate
+**Show HN — An incident triage worker that pauses before sending an alert**
 
-[Demo](https://ai-workflow-orchestrator.vercel.app) · [GitHub](https://github.com/Yassinekraiem08/ai-workflow-orchestrator)
+I built a FastAPI and Celery service for logs, support tickets and customer emails. The interesting part was deciding what survives a worker restart.
 
-You can configure new routes in YAML and reuse existing tools. I’d welcome examples of incidents where you’d want a human to take over.
+Before making an outbound request, the worker reserves a PostgreSQL row for that run, destination, tool and payload. If a task repeats, it reuses the recorded outcome. If the worker dies between the send and the response, the record can stay unknown. That means a human may have to check the receiving system, even when the first request never arrived.
 
-#AI #MLEngineering #OpenSource #LLM #AgentSystems
+One approval covers one proposed step. The worker resumes the stored plan, including any steps inserted by replanning. It stops again before the next notification.
 
----
+[Try the sandbox](https://ai-workflow-orchestrator.vercel.app/) · [Read the code](https://github.com/Yassinekraiem08/ai-workflow-orchestrator) · [Inspect the failure cases](https://github.com/Yassinekraiem08/ai-workflow-orchestrator/tree/main/benchmarks)
 
-## Hacker News — Show HN
+The Next.js sandbox offers optional free-model triage and simulates actions. The Python worker runs separately. The offline checks use mock HTTP and SQLite, so I would still want to test real worker crashes and concurrent PostgreSQL transactions.
 
-**Show HN: Open-source incident triage with retries, replanning, and human review**
+## Reddit
 
-Hi HN,
+**When should an incident triage worker retry a notification?**
 
-I built a workflow engine for logs, emails, and support tickets. The design question was how much of a triage plan should survive a failed step.
+I tested two failures in a [workflow orchestrator](https://github.com/Yassinekraiem08/ai-workflow-orchestrator). A failed connection gets a bounded retry. A read timeout leaves an unknown result because the receiver may already have processed the request. A repeated task for that same action finds the original record and stops.
 
-Take a payment service returning HTTP 503 after a deploy. The classifier assigns a severity and confidence score. A low score sends the case to a human. Otherwise the planner can schedule log analysis, look up a similar incident, and propose an alert. The replanner can revise the remaining steps as results arrive.
+The [sandbox](https://ai-workflow-orchestrator.vercel.app/) simulates outbound actions. The [offline suite](https://github.com/Yassinekraiem08/ai-workflow-orchestrator/tree/main/benchmarks) checks the requests the worker actually tried to make against a mock transport.
 
-**Failure handling**
-
-- Tool exceptions can trigger up to three attempts with backoff before the fallback agent handles the step.
-- Failed tasks → Celery retries → dead-letter queue
-- Low confidence → human review before execution
-
-**Architecture**
-
-- FastAPI + Celery + Redis (async distributed execution, priority queues)
-- PostgreSQL (persistent run/step/cost/trace records)
-- OpenTelemetry, Jaeger, Prometheus and Grafana for traces and metrics
-- Docker Compose for local development and AWS ECS Fargate deployment configuration
-- gpt-4o-mini for classify/plan/replan, gpt-4o for execution
-
-**Evaluation**
-
-The repo includes 20 cases across seven logs, seven emails, and six support tickets. `scripts/eval.py` checks workflow completion. `scripts/eval_baseline.py` checks the input type and required text fields in a single JSON response. I’m interested in how to score whether the suggested action would actually resolve each case.
-
-**Limitations**
-
-- Database queries use sample records. Email responses stay in draft form.
-- Slack and PagerDuty can send real requests. A webhook exception can produce a simulated success, so check the tool output before assuming an alert was delivered.
-- Replanning has a configurable depth limit.
-
-[Demo](https://ai-workflow-orchestrator.vercel.app) · [GitHub](https://github.com/Yassinekraiem08/ai-workflow-orchestrator)
-
-Would especially love feedback on the replanning loop, confidence thresholds, and how this would fit into real on-call workflows.
-
----
-
-## Reddit (r/MachineLearning or r/LocalLLaMA)
-
-**I built an open-source incident triage engine with retries, replanning, and human review**
-
-The interesting part was deciding how to handle four situations.
-
-- Low classifier confidence → human review queue
-- Tool exceptions can trigger up to three attempts with backoff.
-- Unexpected step output → RePlannerAgent injects new steps mid-run
-- Failed task → Celery retries → dead-letter queue
-
-I used FastAPI, Celery, Redis, PostgreSQL, OpenTelemetry, Prometheus, GPT-4o and GPT-4o-mini. YAML routes let you combine existing tools for new workflows.
-
-The repo includes 20 triage examples. The harness records which workflows finish. I’d like to hear how others score the recommended action when several responses could be reasonable.
-
-[Demo](https://ai-workflow-orchestrator.vercel.app) · [GitHub](https://github.com/Yassinekraiem08/ai-workflow-orchestrator)
-
-Happy to discuss architecture tradeoffs.
+For anyone who has operated a similar system, how do you reconcile uncertain sends when the receiver has no lookup API?

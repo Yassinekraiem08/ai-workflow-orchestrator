@@ -1,19 +1,24 @@
 import asyncio
 from typing import Any
 
+from sqlalchemy import update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.executor_agent import ExecutorAgent
 from app.agents.fallback_agent import FallbackAgent
 from app.config import settings
 from app.core import state_manager
-from app.db.models import WorkflowStep
+from app.db.models import ToolCall, WorkflowStep
 from app.services import workflow_service
 from app.services.llm_service import estimate_cost
 from app.services.logging_service import get_logger
-from app.tools.base import tool_registry
+from app.tools.base import BaseTool, ToolResult, tool_registry
+from app.tools.delivery import DELIVERY_TOOLS, delivery_key
 from app.utils.enums import StepStatus
 from app.utils.exceptions import ToolExecutionError
+from app.utils.helpers import ms_since, utcnow
 
 logger = get_logger(__name__)
 
@@ -30,7 +35,7 @@ async def execute_step(
 ) -> dict[str, Any]:
     """
     Executes a single workflow step with tool call + executor agent synthesis.
-    Returns the step's output dict. On repeated failure, invokes FallbackAgent.
+    Notifications use the actual HTTP receipt, never an LLM-generated delivery claim.
     """
     run_id = step.run_id
     step_id = step.id
@@ -46,27 +51,47 @@ async def execute_step(
 
     # --- Tool execution with retries ---
     if tool_name:
-        tool_result = await _execute_tool_with_retries(
-            db=db,
-            run_id=run_id,
-            step_id=step_id,
-            tool_name=tool_name,
-            tool_arguments=tool_arguments,
-            log=log,
-        )
+        try:
+            tool_result = await _execute_tool_with_retries(
+                db, run_id, step_id, tool_name, tool_arguments, log
+            )
+            if not tool_result["success"]:
+                raise ToolExecutionError(
+                    tool_name, tool_result["error"] or "Tool rejected the action"
+                )
+        except ToolExecutionError as exc:
+            if tool_name in DELIVERY_TOOLS and tool_result is not None:
+                # Keep the structured failure available through GET /steps as well as ToolCall.
+                step.output_data = {"tool_result": tool_result}
+            await workflow_service.fail_step(db, step_id, str(exc))
+            raise
+
+        if tool_name in DELIVERY_TOOLS:
+            receipt = tool_result["output"]
+            message = "Reused existing receipt" if receipt.get("duplicate") else "Request accepted"
+            summary = f"{tool_name}: {message} (HTTP {receipt['status_code']})."
+            output = {"summary": summary, "tool_result": tool_result}
+            await workflow_service.complete_step(db, step_id, output)
+            await state_manager.append_completed_step(
+                run_id, {"step_name": step.step_name, "summary": summary}
+            )
+            return output
 
     # --- Executor agent synthesis ---
     try:
-        agent_result = await _executor_agent.run({
-            "step": {
-                "step_name": step.step_name,
-                "step_order": step.step_order,
-                "description": step_input.get("description", ""),
+        agent_result = await _executor_agent.run(
+            {
+                "step": {
+                    "step_name": step.step_name,
+                    "step_order": step.step_order,
+                    "description": step_input.get("description", ""),
+                },
+                "tool_result": tool_result,
+                "run_context": run_context,
+                "raw_input": raw_input,
             },
-            "tool_result": tool_result,
-            "run_context": run_context,
-            "raw_input": raw_input,
-        }, api_key=api_key)
+            api_key=api_key,
+        )
 
         await workflow_service.record_llm_trace(
             db=db,
@@ -88,11 +113,14 @@ async def execute_step(
         output["tool_result"] = tool_result
 
         await workflow_service.complete_step(db, step_id, output)
-        await state_manager.append_completed_step(run_id, {
-            "step_name": step.step_name,
-            "summary": output.get("summary", ""),
-            "severity": output.get("severity"),
-        })
+        await state_manager.append_completed_step(
+            run_id,
+            {
+                "step_name": step.step_name,
+                "summary": output.get("summary", ""),
+                "severity": output.get("severity"),
+            },
+        )
 
         log.info("step_completed", summary=output.get("summary", "")[:100])
         return output
@@ -116,45 +144,124 @@ async def _execute_tool_with_retries(
     tool_name: str,
     tool_arguments: dict[str, Any],
     log: Any,
-) -> dict[str, Any] | None:
-    max_retries = settings.max_tool_retries
-    delay = 1.0
+) -> dict[str, Any]:
+    try:
+        tool = tool_registry.get(tool_name)
+    except KeyError as exc:
+        raise ToolExecutionError(tool_name, "Tool not registered") from exc
 
-    for attempt in range(max_retries):
+    max_attempts = min(5, max(1, settings.max_tool_retries))
+    if tool_name in DELIVERY_TOOLS:
         try:
-            tool = tool_registry.get(tool_name)
+            result = await _deliver_once(db, run_id, step_id, tool, tool_arguments, max_attempts)
+        except SQLAlchemyError as exc:
+            # A commit may have succeeded on the server despite a lost connection.
+            # Never rerun an external action solely because its receipt could not be saved.
+            await db.rollback()
+            raise ToolExecutionError(
+                tool_name, "Cannot confirm delivery record. Check destination."
+            ) from exc
+        return result.model_dump()
+
+    for attempt in range(1, max_attempts + 1):
+        try:
             tool_result = await tool.execute(tool_arguments)
+            break
+        except Exception as exc:
+            log.warning("tool_attempt_failed", tool=tool_name, attempt=attempt, error=str(exc))
+            if attempt == max_attempts:
+                raise ToolExecutionError(tool_name, str(exc)) from exc
+            await asyncio.sleep(2 ** (attempt - 1))
 
-            await workflow_service.record_tool_call(
-                db=db,
-                run_id=run_id,
-                step_id=step_id,
-                tool_name=tool_name,
-                arguments=tool_arguments,
-                result=tool_result.output,
-                success=tool_result.success,
-                latency_ms=tool_result.latency_ms,
+    await workflow_service.record_tool_call(
+        db=db,
+        run_id=run_id,
+        step_id=step_id,
+        tool_name=tool_name,
+        arguments=tool_arguments,
+        result=tool_result.output,
+        success=tool_result.success,
+        latency_ms=tool_result.latency_ms,
+    )
+    return tool_result.model_dump()
+
+
+async def _deliver_once(
+    db: AsyncSession,
+    run_id: str,
+    step_id: str,
+    tool: BaseTool,
+    arguments: dict[str, Any],
+    max_attempts: int,
+) -> ToolResult:
+    """Reserve before I/O. A worker crash leaves an unknown result for manual reconciliation."""
+    key = delivery_key(run_id, tool.name, arguments)
+    unknown = "Delivery in progress or unconfirmed. Check the destination before resending."
+    claim = (
+        insert(ToolCall)
+        .values(
+            id=key,
+            run_id=run_id,
+            step_id=step_id,
+            tool_name=tool.name,
+            arguments=None,
+            success=False,
+            latency_ms=0,
+            result={"delivery": "unknown", "error": unknown},
+        )
+        .on_conflict_do_nothing(index_elements=[ToolCall.id])
+        .returning(ToolCall.id)
+    )
+    claimed = (await db.execute(claim)).scalar_one_or_none()
+    await db.commit()
+
+    if claimed is None:
+        previous = await db.get(ToolCall, key, populate_existing=True)
+        if previous is None:
+            raise ToolExecutionError(tool.name, "Missing delivery record")
+        receipt = dict(previous.result or {})
+        error = receipt.pop("error", None)
+        return ToolResult(
+            tool_name=tool.name,
+            success=previous.success,
+            output={**receipt, "duplicate": True},
+            error=error,
+            latency_ms=0,
+        )
+
+    start = utcnow()
+    for attempt in range(1, max_attempts + 1):
+        try:
+            result = await tool.execute(arguments)
+        except Exception:
+            result = ToolResult(
+                tool_name=tool.name,
+                success=False,
+                output={"delivery": "unknown"},
+                error=unknown,
+                latency_ms=ms_since(start),
             )
+        if result.output.get("reason") != "connect" or attempt == max_attempts:
+            break
+        await asyncio.sleep(2 ** (attempt - 1))
 
-            if not tool_result.success:
-                log.warning("tool_returned_failure", tool=tool_name, error=tool_result.error)
-
-            return tool_result.model_dump()
-
-        except KeyError as e:
-            # Tool not registered — no point retrying
-            log.error("tool_not_found", tool_name=tool_name, error=str(e))
-            raise ToolExecutionError(tool_name, f"Tool not registered: {e}") from e
-
-        except Exception as e:
-            log.warning("tool_attempt_failed", tool=tool_name, attempt=attempt + 1, error=str(e))
-            if attempt < max_retries - 1:
-                await asyncio.sleep(delay)
-                delay *= 2
-            else:
-                raise ToolExecutionError(tool_name, str(e)) from e
-
-    return None
+    result.latency_ms = ms_since(start)
+    # A validation/configuration failure never reached the transport.
+    blocked = (
+        result.output.get("delivery") == "not_sent" and result.output.get("reason") != "connect"
+    )
+    result.output["attempts"] = attempt - int(blocked)
+    await db.execute(
+        update(ToolCall)
+        .where(ToolCall.id == key)
+        .values(
+            result={**result.output, "error": result.error},
+            success=result.success,
+            latency_ms=result.latency_ms,
+        )
+    )
+    await db.commit()
+    return result
 
 
 async def _run_fallback(
@@ -168,11 +275,14 @@ async def _run_fallback(
 ) -> dict[str, Any]:
     log.warning("invoking_fallback_agent", step_name=step.step_name)
     try:
-        fallback_result = await _fallback_agent.run({
-            "step_name": step.step_name,
-            "failure_reason": failure_reason,
-            "original_input": raw_input,
-        }, api_key=api_key)
+        fallback_result = await _fallback_agent.run(
+            {
+                "step_name": step.step_name,
+                "failure_reason": failure_reason,
+                "original_input": raw_input,
+            },
+            api_key=api_key,
+        )
         output = fallback_result.parsed_output
         output["_fallback_used"] = True
 

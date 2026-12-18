@@ -19,7 +19,14 @@ def _inject_trace_id(logger: Any, method_name: str, event_dict: dict[str, Any]) 
     return event_dict
 
 
+def quiet_http_logs() -> None:
+    # Webhook URLs may include credentials in their paths.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 def configure_logging() -> None:
+    quiet_http_logs()
     log_level = getattr(logging, settings.log_level.upper(), logging.INFO)
 
     structlog.configure(

@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     celery_retry_delay_seconds: int = 30
     max_replan_depth: int = 2  # max times re-planner can inject new steps per run
 
+    # Delivery destinations are operator settings. Never accept them from a plan.
+    webhook_url: str = ""
+    slack_webhook_url: str = ""
+    pagerduty_routing_key: str = ""
+
     # Auth
     api_keys: str = "dev-key-changeme"  # comma-separated list; set via API_KEYS env var
     jwt_secret: str = "changeme-in-production"  # override in prod via JWT_SECRET

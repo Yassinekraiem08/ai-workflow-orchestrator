@@ -13,6 +13,7 @@ import jwt
 from fastapi import HTTPException, Security, status
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
+from app.db.models import WorkflowRun
 from app.services import auth_service
 
 _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -24,11 +25,11 @@ async def require_auth(
     credentials: HTTPAuthorizationCredentials | None = Security(_bearer_scheme),
 ) -> str:
     """
-    Returns the authenticated identity (abbreviated key ID or JWT sub claim).
+    Returns the same opaque owner ID for an API key and its JWT.
     Raises HTTP 401 if neither a valid API key nor a valid Bearer token is present.
     """
     if api_key and auth_service.validate_api_key(api_key):
-        return api_key
+        return auth_service.identity_for_key(api_key)
 
     if credentials:
         try:
@@ -42,3 +43,9 @@ async def require_auth(
         detail="Invalid or missing credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+def require_owner(run: WorkflowRun, user_id: str) -> None:
+    """Do not disclose another owner's run or infer ownership of legacy records."""
+    if run.user_id != user_id:
+        raise HTTPException(status_code=404, detail=f"Workflow run '{run.id}' not found")

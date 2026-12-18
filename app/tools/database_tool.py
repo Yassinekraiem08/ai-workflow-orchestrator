@@ -1,6 +1,6 @@
 from typing import Any, ClassVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.tools.base import BaseTool, ToolResult
 from app.utils.helpers import ms_since, utcnow
@@ -15,16 +15,15 @@ _MOCK_INCIDENT_DB: list[dict[str, Any]] = [
 
 
 class DatabaseQueryInput(BaseModel):
-    query_type: str = "incidents"  # "incidents", "services", "recent_errors"
+    query_type: str = "incidents"
     filters: dict[str, Any] | None = None
-    limit: int = 10
+    limit: int = Field(default=10, ge=1)
 
 
 class DatabaseQueryTool(BaseTool):
     name: ClassVar[str] = "database_query"
     description: ClassVar[str] = (
-        "Queries the internal incident and service database for relevant records. "
-        "Supports filtering by service name, severity, status, and date range."
+        "Searches sample incidents using exact field matches. Results are illustrative only."
     )
     input_schema: ClassVar[type[BaseModel]] = DatabaseQueryInput
 
@@ -41,41 +40,29 @@ class DatabaseQueryTool(BaseTool):
                 latency_ms=0,
             )
 
-        if args.query_type == "incidents":
-            records = _MOCK_INCIDENT_DB.copy()
-            if args.filters:
-                for key, value in args.filters.items():
-                    records = [r for r in records if r.get(key) == value]
-            records = records[:args.limit]
-
+        if args.query_type not in {"incidents", "recent_errors"}:
             return ToolResult(
                 tool_name=self.name,
-                success=True,
-                output={
-                    "query_type": args.query_type,
-                    "record_count": len(records),
-                    "records": records,
-                },
+                success=False,
+                output={},
+                error=f"Unknown query_type: '{args.query_type}'. Supported: incidents, recent_errors",
                 latency_ms=ms_since(start),
             )
 
+        records = _MOCK_INCIDENT_DB
         if args.query_type == "recent_errors":
-            open_incidents = [r for r in _MOCK_INCIDENT_DB if r["status"] == "open"]
-            return ToolResult(
-                tool_name=self.name,
-                success=True,
-                output={
-                    "query_type": args.query_type,
-                    "record_count": len(open_incidents),
-                    "records": open_incidents[:args.limit],
-                },
-                latency_ms=ms_since(start),
-            )
-
+            records = [row for row in records if row["status"] == "open"]
+        for key, value in (args.filters or {}).items():
+            records = [row for row in records if key in row and row[key] == value]
+        records = records[:args.limit]
         return ToolResult(
             tool_name=self.name,
-            success=False,
-            output={},
-            error=f"Unknown query_type: '{args.query_type}'. Supported: incidents, recent_errors",
+            success=True,
+            output={
+                "source": "sample_incidents",
+                "query_type": args.query_type,
+                "record_count": len(records),
+                "records": records,
+            },
             latency_ms=ms_since(start),
         )

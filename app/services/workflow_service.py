@@ -167,11 +167,11 @@ async def record_llm_trace(
     await db.commit()
 
 
-async def get_review_queue(db: AsyncSession) -> list[WorkflowRun]:
-    """Returns all runs awaiting human review, ordered by priority then creation time."""
+async def get_review_queue(db: AsyncSession, user_id: str) -> list[WorkflowRun]:
+    """Return this owner's pending reviews in priority and creation order."""
     result = await db.execute(
         select(WorkflowRun)
-        .where(WorkflowRun.status == RunStatus.NEEDS_REVIEW.value)
+        .where(WorkflowRun.user_id == user_id, WorkflowRun.status == RunStatus.NEEDS_REVIEW.value)
         .order_by(WorkflowRun.priority.asc(), WorkflowRun.created_at.asc())
     )
     return list(result.scalars().all())

@@ -47,6 +47,9 @@ def on_worker_process_init(**kwargs):
        "Future attached to a different loop". NullPool opens and closes a connection
        per session, keeping max concurrent connections to 1 per worker process.
     """
+    from app.services.logging_service import quiet_http_logs
+    quiet_http_logs()
+
     # --- 1. Tool registration ---
     from app.tools.base import tool_registry
     from app.tools.database_tool import DatabaseQueryTool

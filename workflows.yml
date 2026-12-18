@@ -37,25 +37,26 @@ tools:
     description: "Analyze log content for errors, patterns, and recommended actions"
     args: "log_content (str, required — pass the raw log/input text), severity_filter (optional: ERROR or WARN)"
   email_draft:
-    description: "Generate a draft email response"
+    description: "Generate a draft email. Never claim a reply was sent or a refund issued."
     args: "to_address (str, required — recipient email or name), subject (str, required), context (str, required — what the email should address), tone (optional: professional/urgent/friendly), include_escalation_note (optional bool)"
   webhook:
-    description: "Send an HTTP notification to an arbitrary external endpoint"
-    args: "url (str), payload (dict), method (optional: POST or GET, default POST)"
+    description: "Send a notification to the configured webhook after review"
+    args: "payload (dict), method (optional: POST or GET, default POST)"
   database_query:
-    description: "Query the incident/service database"
+    description: "Query sample incidents only. Never claim these are live records."
     args: "query_type (str, required: incidents or recent_errors), filters (optional dict: service, severity, status), limit (optional int, default 10)"
   slack_notification:
-    description: "Send a formatted alert to a Slack channel via webhook URL"
-    args: "webhook_url, message, title (optional), severity (critical/high/medium/low/info), run_id (optional)"
+    description: "Send a formatted alert to a Slack channel after review"
+    args: "message, title (optional), severity (critical/high/medium/low/info), run_id (optional)"
   pagerduty_incident:
     description: "Create, acknowledge, or resolve a PagerDuty incident"
-    args: "routing_key, summary, severity (critical/error/warning/info), action (trigger/acknowledge/resolve), dedup_key (optional), details (optional)"
+    args: "summary, severity (critical/error/warning/info), action (trigger/acknowledge/resolve), dedup_key (required to acknowledge or resolve), details (optional)"
 
 planner:
   max_steps: 6
   min_steps: 2
   rules:
+    - "Never supply url, webhook_url, credentials or routing_key. Delivery destinations come from server settings."
     - "Keep plans to 3-6 steps"
     - "The last step must always be a summary/synthesis step with tool_name=null"
     - "Tool arguments must match the tool's expected inputs exactly"

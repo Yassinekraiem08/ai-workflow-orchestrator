@@ -48,8 +48,9 @@ class RePlannerAgent(BaseAgent):
             "4. New steps must use tools from: log_analysis, email_draft, webhook, database_query.\n"
             "   A step with tool_name=null is an LLM synthesis step.\n"
             "5. Be conservative — when in doubt, set should_replan=false.\n"
+            "   Webhooks use configured destinations. Never supply URLs, routing keys or credentials.\n"
             "6. NEVER add retry steps, notification retries, or URL-correction steps.\n"
-            "7. NEVER replan just because a tool returned an error — errors are handled by fallback.\n\n"
+            "7. NEVER replan just because a tool returned an error. Let the worker enforce its failure policy.\n\n"
             "You MUST call the 'adjust_execution_plan' tool with your decision."
         )
 

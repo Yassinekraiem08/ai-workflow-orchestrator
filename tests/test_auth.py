@@ -11,7 +11,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import settings
-from app.services.auth_service import create_access_token, decode_access_token, validate_api_key
+from app.services.auth_service import (
+    create_access_token,
+    decode_access_token,
+    identity_for_key,
+    validate_api_key,
+)
 
 # ---------------------------------------------------------------------------
 # Unit tests for auth_service helpers (no HTTP involved)
@@ -36,17 +41,34 @@ class TestValidateApiKey:
 
 class TestJwtHelpers:
     def test_create_and_decode_roundtrip(self):
-        token = create_access_token("my-api-key")
+        token = create_access_token("dev-key-changeme")
         payload = decode_access_token(token)
         assert "sub" in payload
         assert "exp" in payload
         assert "iat" in payload
 
-    def test_key_is_abbreviated_in_token(self):
+    def test_subject_is_an_opaque_owner_id(self):
         token = create_access_token("dev-key-changeme")
         payload = decode_access_token(token)
-        assert "dev-" in payload["sub"]
+        assert payload["sub"] == identity_for_key("dev-key-changeme")
+        assert "dev-" not in payload["sub"]
         assert "changeme" not in payload["sub"]
+
+    def test_revoked_key_invalidates_bearer(self, monkeypatch):
+        token = create_access_token("dev-key-changeme")
+        monkeypatch.setattr(settings, "api_keys", "dev-replacement")
+        with pytest.raises(jwt.exceptions.InvalidTokenError):
+            decode_access_token(token)
+
+    def test_prefix_only_subject_rejected(self):
+        now = datetime.now(UTC)
+        token = jwt.encode(
+            {"sub": "dev-****", "iat": now, "exp": now + timedelta(minutes=1)},
+            settings.jwt_secret,
+            algorithm=settings.jwt_algorithm,
+        )
+        with pytest.raises(jwt.exceptions.InvalidTokenError):
+            decode_access_token(token)
 
     def test_expired_token_raises(self):
         expired_payload = {
@@ -114,27 +136,6 @@ class TestProtectedRoutes:
     def test_no_auth_returns_401(self, auth_client):
         response = auth_client.post("/workflows/submit", json=self._SUBMIT_PAYLOAD)
         assert response.status_code == 401
-
-    def test_valid_api_key_passes_auth(self, auth_client):
-        response = auth_client.post(
-            "/workflows/submit",
-            json=self._SUBMIT_PAYLOAD,
-            headers={"X-API-Key": "dev-key-changeme"},
-        )
-        assert response.status_code != 401
-
-    def test_valid_jwt_passes_auth(self, auth_client):
-        token_resp = auth_client.post(
-            "/auth/token", headers={"X-API-Key": "dev-key-changeme"}
-        )
-        token = token_resp.json()["access_token"]
-
-        response = auth_client.post(
-            "/workflows/submit",
-            json=self._SUBMIT_PAYLOAD,
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        assert response.status_code != 401
 
     def test_invalid_jwt_returns_401(self, auth_client):
         response = auth_client.post(

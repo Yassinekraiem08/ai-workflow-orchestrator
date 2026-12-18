@@ -25,13 +25,14 @@ def test_celery_task_retries_on_failure():
     try:
         with (
             patch.object(execute_workflow_task, "retry", mock_retry),
-            patch("app.workers.tasks.asyncio.run", side_effect=RuntimeError("orchestrator crashed")),
+            patch("app.workers.tasks.run_workflow", side_effect=RuntimeError("orchestrator crashed")) as workflow,
             pytest.raises(CeleryRetry),
         ):
             execute_workflow_task.run(run_id="run_retry_1", input_type="log", raw_input="ERROR: crash")
     finally:
         execute_workflow_task.pop_request()
 
+    workflow.assert_awaited_once()
     mock_retry.assert_called_once()
 
 
@@ -43,7 +44,7 @@ def test_celery_task_does_not_retry_at_max():
     execute_workflow_task.push_request(retries=execute_workflow_task.max_retries, id="test_task_002")
     try:
         with (
-            patch("app.workers.tasks.asyncio.run", side_effect=RuntimeError("persistent failure")),
+            patch("app.workers.tasks.run_workflow", side_effect=RuntimeError("persistent failure")) as workflow,
             patch("app.workers.tasks.dead_letter_task") as mock_dead_letter,
         ):
             result = execute_workflow_task.run(
@@ -52,6 +53,7 @@ def test_celery_task_does_not_retry_at_max():
     finally:
         execute_workflow_task.pop_request()
 
+    workflow.assert_awaited_once()
     mock_dead_letter.delay.assert_called_once_with("run_dead_001", "persistent failure")
     assert result["status"] == RunStatus.DEAD_LETTER
     assert result["run_id"] == "run_dead_001"
@@ -72,12 +74,13 @@ def test_celery_task_succeeds_on_valid_orchestrator_result():
 
     execute_workflow_task.push_request(retries=0, id="test_task_003")
     try:
-        with patch("app.workers.tasks.asyncio.run", return_value=mock_result):
+        with patch("app.workers.tasks.run_workflow", return_value=mock_result) as run_workflow:
             result = execute_workflow_task.run(
                 run_id="run_ok_001", input_type="log", raw_input="ERROR: timeout"
             )
     finally:
         execute_workflow_task.pop_request()
 
+    run_workflow.assert_awaited_once()
     assert result["status"] == RunStatus.COMPLETED
     assert result["run_id"] == "run_ok_001"

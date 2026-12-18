@@ -44,6 +44,9 @@ class ExecutorAgent(BaseAgent):
             "derive what you can from the original input text alone and explicitly note the limitation.\n"
             "6. Set needs_replan=true ONLY if the findings reveal something critical that "
             "the remaining planned steps cannot address.\n\n"
+            "Label sample_incidents as example data. Drafting an email does not send it. "
+            "An accepted notification request does not prove anyone read or resolved it. "
+            "Never treat a recommendation as an action already taken.\n"
             "CRITICAL: Ground every conclusion in actual data. Do not hallucinate.\n"
             "You MUST call the 'record_step_result' tool with your synthesis."
         )

@@ -1,6 +1,10 @@
+import hashlib
+import json
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.db.session as _db_session
@@ -9,7 +13,7 @@ from app.agents.planner_agent import PlannerAgent
 from app.agents.replanner_agent import RePlannerAgent
 from app.config import settings
 from app.core import executor, planner, router, state_manager
-from app.db.models import WorkflowStep
+from app.db.models import WorkflowRun, WorkflowStep
 from app.services import workflow_service
 from app.services.cache_service import check_cache
 from app.services.cache_service import store as cache_store
@@ -19,7 +23,8 @@ from app.services.logging_service import get_logger
 from app.services.prometheus_service import WORKFLOW_COMPLETIONS, WORKFLOW_DURATION
 from app.services.safety_service import check_safety
 from app.services.telemetry_service import get_tracer
-from app.utils.enums import RunStatus
+from app.tools.delivery import DELIVERY_SCHEMAS, DELIVERY_TOOLS, delivery_key
+from app.utils.enums import RunStatus, StepStatus
 from app.utils.exceptions import ClassificationError, OrchestratorError, PlanningError
 from app.utils.helpers import ms_since
 from app.utils.helpers import utcnow as _utcnow
@@ -37,7 +42,8 @@ class OrchestratorInput(BaseModel):
     input_type: str
     raw_input: str
     priority: int = 5
-    skip_confidence_check: bool = False  # set True when human has approved a needs_review run
+    skip_confidence_check: bool = False  # confidence review never approves a tool
+    approved_action_id: str | None = None
     openai_api_key: str | None = None  # per-request BYOK override
 
 
@@ -51,10 +57,64 @@ class OrchestratorResult(BaseModel):
     error: str | None = None
 
 
+class ActionReview(BaseModel):
+    """Checkpoint the execution order, including injected steps, in the run row."""
+
+    action_id: str
+    step_id: str
+    tool_name: str
+    remaining: list[str]
+    completed: list[str]
+    replan_count: int
+
+
+def action_id(step: WorkflowStep) -> str | None:
+    """Scope one approval to the run, exact step, payload and configured destination."""
+    data = step.input_data or {}
+    name = data.get("tool_name")
+    if name not in DELIVERY_TOOLS:
+        return None
+    args = data.get("tool_arguments") or {}
+    key = delivery_key(step.run_id, name, args)
+    encoded = json.dumps([key, step.id, name, args], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def _validate_actions(steps: list[dict[str, Any]]) -> None:
+    # Reject model-supplied credentials or destinations before saving the plan.
+    for step in steps:
+        name = step.get("tool_name")
+        if name in DELIVERY_TOOLS:
+            try:
+                DELIVERY_SCHEMAS[name].model_validate(step.get("tool_arguments") or {})
+            except ValueError:
+                raise PlanningError(f"Invalid arguments for {name}. Check its configured schema.") from None
+
+
+def _cache_allowed() -> bool:
+    # The optional semantic cache has one shared namespace.
+    return settings.enable_semantic_cache and "," not in settings.api_keys
+
+
+async def _resume(db: AsyncSession, input: OrchestratorInput) -> ActionReview | None:
+    # Concurrent or late messages must not overwrite a newer review or terminal status.
+    result = await db.execute(
+        select(WorkflowRun).where(WorkflowRun.id == input.run_id).with_for_update()
+    )
+    run = result.scalar_one_or_none()
+    if not run or run.status != RunStatus.QUEUED or not run.final_output:
+        return None
+    review = ActionReview.model_validate_json(run.final_output)
+    if review.action_id != input.approved_action_id:
+        return None
+    run.final_output = None  # consumed in the same commit as RUNNING
+    return review
+
+
 async def run_workflow(input: OrchestratorInput) -> OrchestratorResult:
     """
     Top-level workflow coordinator. Owns the full run lifecycle:
-    PENDING → RUNNING → (classify → plan → execute [→ replan]*) → COMPLETED | FAILED
+    PENDING → RUNNING → classify → plan → execute ⇄ NEEDS_REVIEW → COMPLETED | FAILED
     """
     run_id = input.run_id
     log = logger.bind(run_id=run_id, input_type=input.input_type)
@@ -63,8 +123,30 @@ async def run_workflow(input: OrchestratorInput) -> OrchestratorResult:
 
     async with _db_session.AsyncSessionFactory() as db:
         try:
+            review = None
+            if input.approved_action_id is not None:
+                review = await _resume(db, input)
+                if review is None:
+                    return OrchestratorResult(
+                        run_id=run_id, status=RunStatus.FAILED, error="Stale or invalid action approval."
+                    )
             await state_manager.set_status(run_id, RunStatus.RUNNING)
             await workflow_service.update_run_status(db, run_id, RunStatus.RUNNING)
+
+            if review:
+                # Continue the already checked plan. Never regenerate it after approval.
+                steps = {s.id: s for s in await workflow_service.get_steps(db, run_id)}
+                pending = [steps[sid] for sid in [review.step_id, *review.remaining]]
+                if (
+                    any(step.status != StepStatus.PENDING for step in pending)
+                    or action_id(pending[0]) != review.action_id
+                ):
+                    raise PlanningError("Reviewed action changed. Retry and inspect the new plan.")
+                return await _execute_steps(
+                    db, input, pending, log, _start_time,
+                    completed=[steps[sid] for sid in review.completed],
+                    replan_count=review.replan_count,
+                )
 
             # --- Safety gate (runs before any LLM processing) ---
             if settings.enable_safety_check:
@@ -86,7 +168,7 @@ async def run_workflow(input: OrchestratorInput) -> OrchestratorResult:
                     )
 
             # --- Semantic cache check ---
-            if settings.enable_semantic_cache and not input.skip_confidence_check:
+            if _cache_allowed() and not input.skip_confidence_check:
                 cache_hit = await check_cache(input.raw_input)
                 if cache_hit:
                     cached_output = (
@@ -188,6 +270,7 @@ async def run_workflow(input: OrchestratorInput) -> OrchestratorResult:
                         planner_result.tokens_out,
                     ),
                 )
+                _validate_actions(execution_plan["steps"])
                 await state_manager.update_context(run_id, {"execution_plan": execution_plan})
 
                 initial_steps = await planner.create_step_records(db, run_id, execution_plan)
@@ -196,112 +279,150 @@ async def run_workflow(input: OrchestratorInput) -> OrchestratorResult:
             except PlanningError as e:
                 return await _fail_run(db, run_id, str(e), log, input.input_type)
 
-            # --- Step C: Dynamic execution loop ---
-            remaining_steps: list[WorkflowStep] = list(initial_steps)
-            steps_completed = 0
-            replan_count = 0
-            # next_order starts after all initially planned steps
-            next_order = len(initial_steps) + 1
-            final_output_parts: list[str] = []
-
-            while remaining_steps:
-                step = remaining_steps.pop(0)
-                run_context = await state_manager.get_context(run_id)
-                log.info("executing_step", step_name=step.step_name, step_order=step.step_order)
-
-                with _tracer.start_as_current_span(
-                    "workflow.step",
-                    attributes={
-                        "run_id": run_id,
-                        "step_name": step.step_name,
-                        "step_order": str(step.step_order),
-                    },
-                ):
-                    step_output = await executor.execute_step(
-                        db=db,
-                        step=step,
-                        run_context=run_context,
-                        raw_input=input.raw_input,
-                        api_key=input.openai_api_key,
-                    )
-                steps_completed += 1
-
-                summary = step_output.get("summary", "")
-                if summary:
-                    final_output_parts.append(f"[{step.step_name}] {summary}")
-
-                # --- Re-planning hook ---
-                if (
-                    step_output.get("needs_replan")
-                    and remaining_steps
-                    and replan_count < settings.max_replan_depth
-                ):
-                    injected = await _maybe_replan(
-                        db=db,
-                        run_id=run_id,
-                        step_output=step_output,
-                        remaining_steps=remaining_steps,
-                        run_context=run_context,
-                        input=input,
-                        next_order=next_order,
-                        log=log,
-                        api_key=input.openai_api_key,
-                    )
-                    if injected:
-                        # Insert new steps before the remaining plan
-                        remaining_steps = injected + remaining_steps
-                        next_order += len(injected)
-                        replan_count += 1
-                        log.info("replan_applied", injected=len(injected), replan_count=replan_count)
-
-            # --- Finalization ---
-            final_output = "\n\n".join(final_output_parts) if final_output_parts else "Workflow completed."
-
-            await workflow_service.update_run_status(db, run_id, RunStatus.COMPLETED, final_output)
-            await state_manager.set_status(run_id, RunStatus.COMPLETED)
-            duration_s = ms_since(_start_time) / 1000
-            WORKFLOW_COMPLETIONS.labels(input_type=input.input_type, status="completed").inc()
-            WORKFLOW_DURATION.labels(input_type=input.input_type).observe(duration_s)
-
-            # --- LLM-as-judge quality evaluation ---
-            quality_score: float | None = None
-            if settings.enable_judge:
-                judge_result = await evaluate_output(
-                    input_type=input.input_type,
-                    raw_input=input.raw_input,
-                    final_output=final_output,
-                )
-                if judge_result:
-                    quality_score = judge_result.overall_score
-                    await workflow_service.update_run_quality(
-                        db, run_id, judge_result.overall_score, judge_result.dimensions
-                    )
-                    log.info("judge_score", overall=judge_result.overall_score)
-
-            # --- Store in semantic cache for future deduplication ---
-            await cache_store(
-                run_id=run_id,
-                raw_input=input.raw_input,
-                final_output=final_output,
-                quality_score=quality_score,
-            )
-
-            log.info("workflow_completed", steps_completed=steps_completed, replan_count=replan_count)
-
-            return OrchestratorResult(
-                run_id=run_id,
-                status=RunStatus.COMPLETED,
-                final_output=final_output,
-                steps_completed=steps_completed,
-                steps_total=steps_completed,  # reflects actual steps run including dynamic ones
-                replan_count=replan_count,
-            )
+            return await _execute_steps(db, input, initial_steps, log, _start_time)
 
         except OrchestratorError as e:
             return await _fail_run(db, run_id, str(e), log, input.input_type)
         except Exception as e:
             log.error("unexpected_error", error=str(e), exc_info=True)
             return await _fail_run(db, run_id, f"Unexpected error: {e}", log, input.input_type)
+
+
+async def _execute_steps(
+    db: AsyncSession,
+    input: OrchestratorInput,
+    remaining_steps: list[WorkflowStep],
+    log: Any,
+    _start_time: datetime,
+    completed: list[WorkflowStep] | None = None,
+    replan_count: int = 0,
+) -> OrchestratorResult:
+    run_id = input.run_id
+    completed = completed or []
+    next_order = len(remaining_steps) + len(completed) + 1
+    approved = input.approved_action_id
+    final_output_parts = [
+        f"[{step.step_name}] {step.output_data['summary']}" for step in completed
+        if (step.output_data or {}).get("summary")
+    ]
+
+    while remaining_steps:
+        step = remaining_steps.pop(0)
+        required = action_id(step)
+        if required and required != approved:
+            review = ActionReview(
+                action_id=required,
+                step_id=step.id,
+                tool_name=step.input_data["tool_name"],
+                remaining=[s.id for s in remaining_steps],
+                completed=[s.id for s in completed],
+                replan_count=replan_count,
+            )
+            output = review.model_dump_json()
+            await workflow_service.update_run_status(db, run_id, RunStatus.NEEDS_REVIEW, output)
+            await state_manager.set_status(run_id, RunStatus.NEEDS_REVIEW)
+            return OrchestratorResult(
+                run_id=run_id,
+                status=RunStatus.NEEDS_REVIEW,
+                final_output=output,
+                steps_completed=len(completed),
+                steps_total=next_order - 1,
+                replan_count=replan_count,
+            )
+        approved = None
+        run_context = await state_manager.get_context(run_id)
+        log.info("executing_step", step_name=step.step_name, step_order=step.step_order)
+
+        with _tracer.start_as_current_span(
+            "workflow.step",
+            attributes={
+                "run_id": run_id,
+                "step_name": step.step_name,
+                "step_order": str(step.step_order),
+            },
+        ):
+            step_output = await executor.execute_step(
+                db=db,
+                step=step,
+                run_context=run_context,
+                raw_input=input.raw_input,
+                api_key=input.openai_api_key,
+            )
+        if required and (step_output.get("tool_result") or {}).get("success") is not True:
+            raise OrchestratorError("External action did not return a confirmed success.")
+        completed.append(step)
+
+        summary = step_output.get("summary", "")
+        if summary:
+            final_output_parts.append(f"[{step.step_name}] {summary}")
+
+        # --- Re-planning hook ---
+        if (
+            step_output.get("needs_replan")
+            and remaining_steps
+            and replan_count < settings.max_replan_depth
+        ):
+            injected = await _maybe_replan(
+                db=db,
+                run_id=run_id,
+                step_output=step_output,
+                remaining_steps=remaining_steps,
+                run_context=run_context,
+                input=input,
+                next_order=next_order,
+                log=log,
+                api_key=input.openai_api_key,
+            )
+            if injected:
+                # Insert new steps before the remaining plan
+                remaining_steps = injected + remaining_steps
+                next_order += len(injected)
+                replan_count += 1
+                log.info("replan_applied", injected=len(injected), replan_count=replan_count)
+
+    # --- Finalization ---
+    final_output = "\n\n".join(final_output_parts) if final_output_parts else "Workflow completed."
+
+    await workflow_service.update_run_status(db, run_id, RunStatus.COMPLETED, final_output)
+    await state_manager.set_status(run_id, RunStatus.COMPLETED)
+    duration_s = ms_since(_start_time) / 1000
+    WORKFLOW_COMPLETIONS.labels(input_type=input.input_type, status="completed").inc()
+    WORKFLOW_DURATION.labels(input_type=input.input_type).observe(duration_s)
+
+    # --- LLM-as-judge quality evaluation ---
+    quality_score: float | None = None
+    if settings.enable_judge:
+        judge_result = await evaluate_output(
+            input_type=input.input_type,
+            raw_input=input.raw_input,
+            final_output=final_output,
+        )
+        if judge_result:
+            quality_score = judge_result.overall_score
+            await workflow_service.update_run_quality(
+                db, run_id, judge_result.overall_score, judge_result.dimensions
+            )
+            log.info("judge_score", overall=judge_result.overall_score)
+
+    # A past delivery must never stand in for a new one.
+    if _cache_allowed() and not input.approved_action_id:
+        await cache_store(
+            run_id=run_id,
+            raw_input=input.raw_input,
+            final_output=final_output,
+            quality_score=quality_score,
+        )
+
+    log.info("workflow_completed", steps_completed=len(completed), replan_count=replan_count)
+
+    return OrchestratorResult(
+        run_id=run_id,
+        status=RunStatus.COMPLETED,
+        final_output=final_output,
+        steps_completed=len(completed),
+        steps_total=len(completed),  # reflects actual steps run including dynamic ones
+        replan_count=replan_count,
+    )
 
 
 async def _maybe_replan(
@@ -361,6 +482,7 @@ async def _maybe_replan(
             log.info("replan_declined", reason=decision.get("reason", ""))
             return []
 
+        _validate_actions(decision["new_steps"])
         new_steps = await planner.create_replan_steps(
             db=db,
             run_id=run_id,
@@ -369,6 +491,8 @@ async def _maybe_replan(
         )
         return new_steps
 
+    except PlanningError:
+        raise
     except Exception as e:
         # Re-planning failure is non-fatal — continue with the original remaining steps
         log.warning("replan_failed", error=str(e))
