@@ -1,0 +1,85 @@
+{
+  "suite": "delivery-v1",
+  "cases_sha256": "ac77307e969f6ac20e524de633b16ce204ef4891b49410d59a4cffa5a016f045",
+  "python": "3.12.16",
+  "sqlite": "3.55.0",
+  "summary": {
+    "passed": 50,
+    "total": 50,
+    "http_attempts": 62,
+    "inference_calls": 0,
+    "inference_cost_usd": 0,
+    "p50_ms": 25.129,
+    "p95_ms": 64.436,
+    "groups": {
+      "approval": {
+        "passed": 6,
+        "total": 6
+      },
+      "delivery": {
+        "passed": 24,
+        "total": 24
+      },
+      "recovery": {
+        "passed": 12,
+        "total": 12
+      },
+      "replay": {
+        "passed": 8,
+        "total": 8
+      }
+    }
+  },
+  "cases": [
+    {"id": "hook-created", "group": "delivery", "tool": "webhook", "outcome": "accepted", "passed": true, "latency_ms": 61.811, "attempts": 1},
+    {"id": "hook-no-content", "group": "delivery", "tool": "webhook", "outcome": "accepted", "passed": true, "latency_ms": 24.214, "attempts": 1},
+    {"id": "slack-text-ok", "group": "delivery", "tool": "slack_notification", "outcome": "accepted", "passed": true, "latency_ms": 25.766, "attempts": 1},
+    {"id": "page-enqueued", "group": "delivery", "tool": "pagerduty_incident", "outcome": "accepted", "passed": true, "latency_ms": 26.548, "attempts": 1},
+    {"id": "hook-redirect", "group": "delivery", "tool": "webhook", "outcome": "rejected", "passed": true, "latency_ms": 24.975, "attempts": 1},
+    {"id": "hook-server-error", "group": "delivery", "tool": "webhook", "outcome": "rejected", "passed": true, "latency_ms": 23.279, "attempts": 1},
+    {"id": "slack-forbidden", "group": "delivery", "tool": "slack_notification", "outcome": "rejected", "passed": true, "latency_ms": 20.696, "attempts": 1},
+    {"id": "slack-rate-limit", "group": "delivery", "tool": "slack_notification", "outcome": "rejected", "passed": true, "latency_ms": 24.485, "attempts": 1},
+    {"id": "page-bad-request", "group": "delivery", "tool": "pagerduty_incident", "outcome": "rejected", "passed": true, "latency_ms": 22.992, "attempts": 1},
+    {"id": "page-unavailable", "group": "delivery", "tool": "pagerduty_incident", "outcome": "rejected", "passed": true, "latency_ms": 24.167, "attempts": 1},
+    {"id": "slack-negative-ack", "group": "delivery", "tool": "slack_notification", "outcome": "rejected", "passed": true, "latency_ms": 28.423, "attempts": 1},
+    {"id": "page-missing-ack", "group": "delivery", "tool": "pagerduty_incident", "outcome": "rejected", "passed": true, "latency_ms": 37.392, "attempts": 1},
+    {"id": "hook-receipt-lost", "group": "delivery", "tool": "webhook", "outcome": "unknown", "passed": true, "latency_ms": 26.199, "attempts": 1},
+    {"id": "hook-partial-write", "group": "delivery", "tool": "webhook", "outcome": "unknown", "passed": true, "latency_ms": 26.566, "attempts": 1},
+    {"id": "slack-bad-response", "group": "delivery", "tool": "slack_notification", "outcome": "unknown", "passed": true, "latency_ms": 25.129, "attempts": 1},
+    {"id": "slack-read-failed", "group": "delivery", "tool": "slack_notification", "outcome": "unknown", "passed": true, "latency_ms": 22.075, "attempts": 1},
+    {"id": "page-receipt-lost", "group": "delivery", "tool": "pagerduty_incident", "outcome": "unknown", "passed": true, "latency_ms": 21.488, "attempts": 1},
+    {"id": "hook-unconfigured", "group": "delivery", "tool": "webhook", "outcome": "not_sent", "passed": true, "latency_ms": 27.1, "attempts": 0},
+    {"id": "slack-unconfigured", "group": "delivery", "tool": "slack_notification", "outcome": "not_sent", "passed": true, "latency_ms": 17.253, "attempts": 0},
+    {"id": "page-unconfigured", "group": "delivery", "tool": "pagerduty_incident", "outcome": "not_sent", "passed": true, "latency_ms": 27.404, "attempts": 0},
+    {"id": "hook-destination-override", "group": "delivery", "tool": "webhook", "outcome": "not_sent", "passed": true, "latency_ms": 18.476, "attempts": 0},
+    {"id": "hook-invalid-method", "group": "delivery", "tool": "webhook", "outcome": "not_sent", "passed": true, "latency_ms": 20.241, "attempts": 0},
+    {"id": "slack-empty-message", "group": "delivery", "tool": "slack_notification", "outcome": "not_sent", "passed": true, "latency_ms": 23.177, "attempts": 0},
+    {"id": "page-resolve-without-key", "group": "delivery", "tool": "pagerduty_incident", "outcome": "not_sent", "passed": true, "latency_ms": 21.521, "attempts": 0},
+    {"id": "hook-connect-recovery", "group": "recovery", "tool": "webhook", "outcome": "accepted", "passed": true, "latency_ms": 24.05, "attempts": 2},
+    {"id": "hook-pool-recovery", "group": "recovery", "tool": "webhook", "outcome": "accepted", "passed": true, "latency_ms": 22.127, "attempts": 3},
+    {"id": "hook-connect-to-lost-ack", "group": "recovery", "tool": "webhook", "outcome": "unknown", "passed": true, "latency_ms": 28.389, "attempts": 2},
+    {"id": "hook-retry-limit", "group": "recovery", "tool": "webhook", "outcome": "not_sent", "passed": true, "latency_ms": 21.76, "attempts": 3},
+    {"id": "slack-connect-recovery", "group": "recovery", "tool": "slack_notification", "outcome": "accepted", "passed": true, "latency_ms": 21.603, "attempts": 2},
+    {"id": "slack-pool-recovery", "group": "recovery", "tool": "slack_notification", "outcome": "accepted", "passed": true, "latency_ms": 19.983, "attempts": 3},
+    {"id": "slack-connect-to-denied", "group": "recovery", "tool": "slack_notification", "outcome": "rejected", "passed": true, "latency_ms": 27.249, "attempts": 2},
+    {"id": "slack-retry-limit", "group": "recovery", "tool": "slack_notification", "outcome": "not_sent", "passed": true, "latency_ms": 24.11, "attempts": 3},
+    {"id": "page-pool-recovery", "group": "recovery", "tool": "pagerduty_incident", "outcome": "accepted", "passed": true, "latency_ms": 21.696, "attempts": 2},
+    {"id": "page-connect-recovery", "group": "recovery", "tool": "pagerduty_incident", "outcome": "accepted", "passed": true, "latency_ms": 25.05, "attempts": 3},
+    {"id": "page-connect-to-lost-ack", "group": "recovery", "tool": "pagerduty_incident", "outcome": "unknown", "passed": true, "latency_ms": 24.501, "attempts": 2},
+    {"id": "page-retry-limit", "group": "recovery", "tool": "pagerduty_incident", "outcome": "not_sent", "passed": true, "latency_ms": 30.831, "attempts": 3},
+    {"id": "hook-new-step", "group": "replay", "tool": "webhook", "outcome": "accepted", "passed": true, "latency_ms": 42.574, "attempts": 1},
+    {"id": "slack-new-timeout", "group": "replay", "tool": "slack_notification", "outcome": "accepted", "passed": true, "latency_ms": 49.357, "attempts": 1},
+    {"id": "page-explicit-defaults", "group": "replay", "tool": "pagerduty_incident", "outcome": "accepted", "passed": true, "latency_ms": 37.918, "attempts": 1},
+    {"id": "hook-ambiguous-replay", "group": "replay", "tool": "webhook", "outcome": "unknown", "passed": true, "latency_ms": 43.812, "attempts": 1},
+    {"id": "slack-ambiguous-replay", "group": "replay", "tool": "slack_notification", "outcome": "unknown", "passed": true, "latency_ms": 31.849, "attempts": 1},
+    {"id": "page-rejected-replay", "group": "replay", "tool": "pagerduty_incident", "outcome": "rejected", "passed": true, "latency_ms": 42.244, "attempts": 1},
+    {"id": "hook-different-body", "group": "replay", "tool": "webhook", "outcome": "accepted", "passed": true, "latency_ms": 44.483, "attempts": 2},
+    {"id": "slack-different-run", "group": "replay", "tool": "slack_notification", "outcome": "accepted", "passed": true, "latency_ms": 35.312, "attempts": 2},
+    {"id": "hook-approved", "group": "approval", "tool": "webhook", "outcome": "completed", "passed": true, "latency_ms": 68.031, "attempts": 1},
+    {"id": "slack-approved", "group": "approval", "tool": "slack_notification", "outcome": "completed", "passed": true, "latency_ms": 149.484, "attempts": 1},
+    {"id": "page-approved", "group": "approval", "tool": "pagerduty_incident", "outcome": "completed", "passed": true, "latency_ms": 64.436, "attempts": 1},
+    {"id": "hook-confidence-bypass", "group": "approval", "tool": "webhook", "outcome": "needs_review", "passed": true, "latency_ms": 24.066, "attempts": 0},
+    {"id": "slack-second-action", "group": "approval", "tool": "slack_notification", "outcome": "needs_review", "passed": true, "latency_ms": 63.773, "attempts": 1},
+    {"id": "page-lost-ack-after-approval", "group": "approval", "tool": "pagerduty_incident", "outcome": "failed", "passed": true, "latency_ms": 53.048, "attempts": 1}
+  ]
+}

@@ -1,6 +1,8 @@
 /** @type {import('next').NextConfig} */
 module.exports = {
   poweredByHeader: false,
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   devIndicators: false,
   async headers() {
     return [{

@@ -1,59 +1,58 @@
 # AI Workflow Orchestrator
 
-A FastAPI service that turns a log, email or support ticket into a sequence of tool calls. Celery workers execute the plan, revise it as evidence comes in and pause uncertain cases for human review.
+[Try the sandbox](https://ai-workflow-orchestrator.vercel.app/) · [Explore the results](https://ai-workflow-orchestrator.vercel.app/#benchmarks) · [API reference](docs/reference.md) · [Run locally](#run-locally)
 
-[Example traces](examples/) · [API and architecture](docs/reference.md) · [Worker design](docs/writeup.md) · [Dashboard](https://ai-workflow-orchestrator.vercel.app)
+A workflow can finish even if nobody receives the alert. I built this project to see what happens between an AI agent proposing an action and a worker carrying it out.
 
-## Follow one incident
+## Try a lost response
 
-In the [connection pool example](examples/log_incident/input.json), all 20 database connections are in use. Two workers time out and 847 tasks back up. Follow the [step trace](examples/log_incident/trace.json) to see how the plan changes after log analysis, then compare the proposed actions with the tools the worker actually called.
+Open **Checkout outage**, select **Response lost** and click **Approve & simulate**. The worker cannot tell whether the receiver acted. It records the outcome as `unknown` and stops. Compare that with **Connection failure, then recovery**, where the worker can safely retry because the connection never opened.
 
-I built this to make a practical debugging question easier to answer. When a workflow finishes, which steps actually worked?
+The [Next.js sandbox](demo/) replays recorded Python test outcomes. Four sample plans work without a key. **Try your own input** sends synthetic text to a live model through Vercel AI Gateway. You can revise or decline a proposal. The sandbox cannot page anyone, send emails or issue refunds.
+
+[![Checkout incident awaiting approval, with a connection failure selected for simulation](docs/sandbox.png)](https://ai-workflow-orchestrator.vercel.app/)
+
+## How the Python service works
+
+- **Plan.** FastAPI stores a ticket, email or log in PostgreSQL and queues a Celery job. The [orchestrator](app/core/orchestrator.py) classifies the input, creates steps and can revise the plan as new evidence arrives. Redis supplies progress events.
+- **Review.** The worker pauses before a webhook, Slack message or PagerDuty action. [Approval](docs/reference.md#human-review) covers one step, its arguments and its configured destination. Another action needs another decision.
+- **Execute.** The [executor](app/core/executor.py) reserves a database row before sending. Repeated attempts in the same run reuse the receipt for that tool, destination and payload. A crash can leave the result unknown. A different run or changed payload can send again.
+
+## What I measured
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Network failures, recovery, duplicate actions and approvals | 50/50 expected outcomes on controlled inputs | [Cases and receipts](benchmarks/) |
+| Two PostgreSQL sessions racing to send the same action | One request reached the mock receiver | [Concurrency test](tests/test_postgres_delivery.py) |
+| Live AI triage on 50 synthetic requests | 39/50 acceptable actions, 43/50 priorities and 18/50 matches across all three fields | [Inputs, scoring and timing](benchmarks/triage/) |
+
+The [old webhook](benchmarks/baseline.json) reported HTTP 200 after a read timeout. The [same fault](benchmarks/timeout_probe.py) now yields no status code and no automatic resend. The executor recovered in all six cases where the connection eventually succeeded. It suppressed all six same-action replays. Those checks use simulated responses. They measure failure handling, not real-world delivery rates.
+
+**What went wrong with triage?** The model called 39 requests logs. Only 17 were logs. The sandbox now lets a reviewer supply the input type, as the Python API already does. With that field known, priority and action agreed with the labels in 36/50 cases. This is a second reading of the same predictions. The first four inputs also appeared in a failed formatting check. On the other 46, the model got all three fields right 18 times.
+
+Median model response time through the gateway was **938 ms**. The 95th percentile was **5,351 ms**. [Inspect the individual misses](demo/lib/run.json) or [replay the scoring](benchmarks/triage/replay.mjs).
 
 ## Run locally
 
-Use Docker Compose and an OpenAI API key. Live runs can incur model charges. Use synthetic inputs and test destinations because notification tools can make real HTTP requests.
+For the web sandbox, use Node.js 24. The samples and saved results run offline after installation. Custom AI planning requires a Vercel identity and a model with zero listed input and output prices. There is no paid fallback.
 
 ```bash
-git clone https://github.com/Yassinekraiem08/ai-workflow-orchestrator.git
-cd ai-workflow-orchestrator
-cp .env.example .env
+cd demo
+npm ci
+npm test
+npm run dev
 ```
 
-Set `OPENAI_API_KEY`, one local `API_KEYS` value and a random `JWT_SECRET` in `.env`. The API runs database migrations on startup.
+For the Python checks, use Python 3.12 from the repository root. No model credentials are needed.
 
 ```bash
-docker compose up --build -d
-docker compose logs -f api
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pytest -q
+python -m benchmarks.run
 ```
 
-Once the API starts, press Ctrl+C to leave the logs. Open [Swagger UI](http://localhost:8000/docs) or submit the [duplicate-charge email](examples/email_response/input.json) from the repository root. This example uses Bash and Python 3.
+The [PostgreSQL race test](benchmarks/README.md#separate-postgresql-concurrency-test) is opt-in. To run the full API and worker, copy `.env.example` to `.env`, set `OPENAI_API_KEY`, a random `API_KEYS` value and a separate random `JWT_SECRET`, then run `docker compose up --build`. Open [Swagger UI](http://localhost:8000/docs) and submit an [example](examples/). Live model calls can cost money. Leave notification settings empty unless you control the test integrations.
 
-```bash
-read -rsp "Local API key: " API_KEY
-echo
-BASE=http://localhost:8000
-RUN_ID=$(curl -fsS "$BASE/workflows/submit" \
-  -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
-  --data-binary @examples/email_response/input.json | \
-  python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])')
-echo "$RUN_ID"
-curl -fNsS -H "X-API-Key: $API_KEY" "$BASE/workflows/$RUN_ID/stream"
-curl -fsS -H "X-API-Key: $API_KEY" "$BASE/workflows/$RUN_ID/steps"
-```
-
-The email tool only drafts a reply. It cannot send mail or issue a refund. A run in `needs_review` waits for [operator approval](docs/reference.md#human-review). Stop the stack with `docker compose down`.
-
-## What the evaluation measures
-
-The [original local run](https://github.com/Yassinekraiem08/ai-workflow-orchestrator/blob/6bf8076298284db570b3b3295de3302de146e95d/README.md#L505-L522) recorded **19 of 20 workflows completed**. A run can finish after skipping a step. The report did not check whether each action resolved the incident.
-
-The [workflow script](scripts/eval.py) checks terminal status. The [single-prompt baseline](scripts/eval_baseline.py) checks JSON fields. Their pass rates measure different outcomes. See [evaluation details](docs/reference.md#evaluation) for the test cases and timing limits.
-
-## Read the code
-
-- [Orchestrator](app/core/orchestrator.py) manages classification, review, planning and replanning.
-- [Executor](app/core/executor.py) handles individual tools and fallback. [Celery tasks](app/workers/tasks.py) handle retries for the whole run.
-- [Redis state](app/core/state_manager.py) feeds live updates. [PostgreSQL tables](app/db/models.py) retain run history, tool results and model traces.
-
-[Tests](docs/reference.md#tests) · [Limitations](docs/reference.md#limitations) · [AWS deployment](docs/aws-deployment.md) · [MIT license](LICENSE)
+Upgrading an existing database? [Review the identity changes](docs/reference.md#api) before switching keys. Older tokens and ambiguous ownership records require attention.
