@@ -41,6 +41,8 @@ import {
 } from "@/lib/scenarios";
 import Benchmarks from "./benchmarks";
 import Revision from "./revision";
+import { routeIncident, combine } from "@/lib/router";
+import type { Proposal } from "@/lib/gateway";
 
 const icons = [ShoppingBag, Database, Package, Mail];
 const actionIcons = {
@@ -77,6 +79,7 @@ function Sandbox() {
   const [choice, choose] = useState(0);
   const [custom, setCustom] = useState("");
   const [source, setSource] = useState<Scenario["kind"] | "auto">("auto");
+  const [raw, setRaw] = useState<Proposal | null>(null);
   const [proposal, setProposal] = useState<Scenario | null>(null);
   const [stage, setStage] = useState(2);
   const [fault, setFault] = useState<Fault>("recovery");
@@ -130,6 +133,7 @@ function Sandbox() {
     reset();
     revise(null);
     setEditing(false);
+    setRaw(null);
     setProposal(null);
     setCustom(value);
     setSource(value && item ? item.kind : "auto");
@@ -152,6 +156,7 @@ function Sandbox() {
     reset();
     revise(null);
     setEditing(false);
+    setRaw(null);
     setProposal(null);
     try {
       const r = await fetch("/api/plan", {
@@ -166,7 +171,9 @@ function Sandbox() {
         setFailure(data.error || "AI planning failed. Try a sample incident.");
         return;
       }
-      setProposal({ ...data, input: custom.trim() });
+      const input = custom.trim();
+      setRaw(data);
+      setProposal({ ...combine(routeIncident(input), data as Proposal), input });
       requestAnimationFrame(() =>
         panel.current?.scrollIntoView({ block: "nearest" }),
       );
@@ -299,7 +306,7 @@ function Sandbox() {
                     {revision
                       ? "Reviewer edit"
                       : item.model
-                        ? "AI proposal"
+                        ? "Assisted triage"
                         : "Sample plan"}{" "}
                     · {sources[item.kind]}
                     {proposal &&
@@ -422,6 +429,14 @@ function Sandbox() {
                       {sources[suggested.kind]}
                     </h3>
                     <p>{suggested.reason}</p>
+                    {raw && proposal && (
+                      <details className="signals">
+                        <summary>{routeIncident(proposal.input).confident ? "Rule decision" : "Model decision with source checks"} · Compare with AI</summary>
+                        <p>Evidence · {routeIncident(proposal.input).evidence.join(" · ")}</p>
+                        <p>Model alone · {sources[raw.kind]} · {raw.priority} · {labels[raw.action]}</p>
+                        <p>{raw.reason}</p>
+                      </details>
+                    )}
                     <div className="payload">
                       <div>
                         <Original />
@@ -468,7 +483,7 @@ function Sandbox() {
                       source !== "auto" &&
                       source !== proposal.kind && (
                         <p className="warning">
-                          Using your input type. The model predicted{" "}
+                          Using your input type. The planner suggested{" "}
                           {sources[proposal.kind].toLowerCase()}.
                         </p>
                       )}
