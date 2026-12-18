@@ -32,8 +32,6 @@ async def create_run(
     db.add(run)
     if commit:
         await db.commit()
-    else:
-        await db.flush()
     return run
 
 

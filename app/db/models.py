@@ -120,6 +120,7 @@ class WorkflowOutbox(Base):
 
     job_id: Mapped[str] = mapped_column(String(32), primary_key=True)
     run_id: Mapped[str] = mapped_column(ForeignKey("workflow_runs.id", ondelete="CASCADE"))
+    run: Mapped[WorkflowRun] = relationship()
     priority: Mapped[int] = mapped_column(Integer)
     approved_action_id: Mapped[str | None] = mapped_column(String(64))
     skip_confidence_check: Mapped[bool] = mapped_column(Boolean, default=False)

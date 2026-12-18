@@ -106,7 +106,21 @@ class FailureBreakdown(BaseModel):
     by_tool: dict[str, int]
 
 
+class QueueMetrics(BaseModel):
+    depth: int
+    pending: int
+    published: int
+    running: int
+    expired_leases: int
+    window_seconds: int
+    completed_runs: int
+    failed_runs: int
+    completions_per_minute: float
+    p95_completion_ms: float | None
+
+
 class MetricsResponse(BaseModel):
+    queue: QueueMetrics | None = None
     total_runs: int
     completed_runs: int
     failed_runs: int

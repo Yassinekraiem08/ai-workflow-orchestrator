@@ -1,25 +1,87 @@
-"""
-Phase 3: Metrics aggregation service.
-Queries workflow_runs, tool_calls, and llm_traces to produce system-wide metrics.
-"""
+"""Aggregate workflow metrics without returning requests or job metadata."""
 
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import extract, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import LLMTrace, ToolCall, WorkflowRun
+from app.db.models import LLMTrace, ToolCall, WorkflowOutbox, WorkflowRun
 from app.utils.enums import RunStatus
+from app.utils.helpers import utcnow
+
+WINDOW_SECONDS = 300
+
+
+async def _queue_metrics(db: AsyncSession, now: datetime) -> tuple[dict[str, int], dict[str, Any]]:
+    """Use the same time boundary for the outbox and recent run outcomes."""
+    job = WorkflowOutbox
+    active = (
+        (
+            await db.execute(
+                select(
+                    func.count().filter(job.state == "pending").label("pending"),
+                    func.count().filter(job.state == "published").label("published"),
+                    func.count().filter(job.state == "running").label("running"),
+                    func.count()
+                    .filter(job.state == "running", job.available_at <= now)
+                    .label("expired_leases"),
+                ).where(job.finished_at.is_(None))
+            )
+        )
+        .mappings()
+        .one()
+    )
+
+    run = WorkflowRun
+    recent = run.updated_at.between(now - timedelta(seconds=WINDOW_SECONDS), now)
+    completed = run.status == RunStatus.COMPLETED
+    counts = select(
+        run.status,
+        func.count().label("total"),
+        func.count().filter(recent).label("recent_count"),
+    ).group_by(run.status)
+
+    # PostgreSQL computes the nearest-rank percentile alongside the existing
+    # lifetime totals. Only recent completions enter the ordered aggregate.
+    postgres = db.get_bind().dialect.name == "postgresql"
+    if postgres:
+        duration_ms = extract("epoch", run.updated_at - run.created_at) * 1000
+        counts = counts.add_columns(
+            func.percentile_disc(0.95)
+            .within_group(duration_ms)
+            .filter(recent, completed)
+            .label("p95_ms")
+        )
+    rows = (await db.execute(counts)).all()
+    status_counts = {row.status: row.total for row in rows}
+    recent_counts = {row.status: row.recent_count for row in rows}
+    n = recent_counts.get(RunStatus.COMPLETED, 0)
+    p95 = None
+    if n and postgres:
+        p95 = next(row.p95_ms for row in rows if row.status == RunStatus.COMPLETED)
+    elif n:
+        # SQLite lacks ordered-set aggregates. Sort only the timestamp pairs
+        # in the window, preserving sub-millisecond precision in local tests.
+        times = await db.execute(select(run.created_at, run.updated_at).where(recent, completed))
+        durations = sorted((end - start).total_seconds() * 1000 for start, end in times)
+        if durations:
+            p95 = durations[(95 * len(durations) - 1) // 100]
+
+    return status_counts, {
+        **active,
+        "depth": active["pending"] + active["published"],
+        "window_seconds": WINDOW_SECONDS,
+        "completed_runs": n,
+        "failed_runs": recent_counts.get(RunStatus.FAILED, 0)
+        + recent_counts.get(RunStatus.DEAD_LETTER, 0),
+        "completions_per_minute": round(n * 60 / WINDOW_SECONDS, 3),
+        "p95_completion_ms": round(float(p95), 3) if p95 is not None else None,
+    }
 
 
 async def get_metrics(db: AsyncSession) -> dict[str, Any]:
-    # Total runs by status
-    status_counts_result = await db.execute(
-        select(WorkflowRun.status, func.count(WorkflowRun.id).label("count"))
-        .group_by(WorkflowRun.status)
-    )
-    status_counts = {row.status: row.count for row in status_counts_result}
-
+    status_counts, queue = await _queue_metrics(db, utcnow())
     total_runs = sum(status_counts.values())
     completed = status_counts.get(RunStatus.COMPLETED.value, 0)
     failed = status_counts.get(RunStatus.FAILED.value, 0)
@@ -27,7 +89,6 @@ async def get_metrics(db: AsyncSession) -> dict[str, Any]:
 
     success_rate = (completed / total_runs) if total_runs > 0 else 0.0
 
-    # Token usage and cost
     token_result = await db.execute(
         select(
             func.sum(LLMTrace.tokens_in).label("total_in"),
@@ -38,35 +99,27 @@ async def get_metrics(db: AsyncSession) -> dict[str, Any]:
     )
     token_row = token_result.one()
 
-    # Tool failure breakdown
     tool_failures_result = await db.execute(
         select(ToolCall.tool_name, func.count(ToolCall.id).label("count"))
-        .where(ToolCall.success == False)  # noqa: E712
+        .where(ToolCall.success.is_(False))
         .group_by(ToolCall.tool_name)
     )
     tool_failures = {row.tool_name: row.count for row in tool_failures_result}
 
-    # LLM-as-judge average quality score
-    quality_result = await db.execute(
-        select(func.avg(WorkflowRun.quality_score).label("avg_quality"))
-        .where(WorkflowRun.quality_score.isnot(None))
-    )
-    avg_quality = quality_result.scalar()
-
-    # Semantic cache hit rate
-    cache_hits_result = await db.execute(
-        select(func.count(WorkflowRun.id)).where(WorkflowRun.cache_hit == True)  # noqa: E712
-    )
-    cache_hits = cache_hits_result.scalar() or 0
+    # Compute all three lifetime run aggregates in one pass.
+    avg_quality, cache_hits, safety_violations = (
+        await db.execute(
+            select(
+                func.avg(WorkflowRun.quality_score),
+                func.count().filter(WorkflowRun.cache_hit),
+                func.count().filter(WorkflowRun.safety_flagged),
+            )
+        )
+    ).one()
     cache_hit_rate = round(cache_hits / total_runs, 4) if total_runs > 0 else 0.0
 
-    # Safety violations
-    safety_result = await db.execute(
-        select(func.count(WorkflowRun.id)).where(WorkflowRun.safety_flagged == True)  # noqa: E712
-    )
-    safety_violations = safety_result.scalar() or 0
-
     return {
+        "queue": queue,
         "total_runs": total_runs,
         "completed_runs": completed,
         "failed_runs": failed + dead_letter,

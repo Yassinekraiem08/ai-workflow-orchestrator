@@ -40,7 +40,7 @@ app = FastAPI(
     title="AI Workflow Orchestrator",
     description=(
         "Incident triage for tickets, emails and logs "
-        "with tool execution and state tracking. Use case: AI Ops triage for tickets, emails, and logs."
+        "with human review, durable dispatch and recorded delivery outcomes."
     ),
     version="1.0.0",
     lifespan=lifespan,

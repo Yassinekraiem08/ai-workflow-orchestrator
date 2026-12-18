@@ -57,8 +57,20 @@ async def publish(sessions):
     return send.call_args.kwargs["job_id"]
 
 
-async def test_run_and_job_roll_back_together(sessions):
-    def reject(*args):
+async def check_submission_boundary(sessions):
+    """Check the write sequence and a rollback after the first real insert."""
+    writes = []
+
+    def record(conn, cursor, sql, params, context, many):
+        if context.isinsert or context.isupdate or context.isdelete:
+            writes.append((sql.split()[0].upper(), context.compiled.statement.table.name))
+
+    def reject(mapper, connection, job):
+        # This lookup sees the run inside the current, still uncommitted transaction.
+        assert (
+            connection.scalar(select(WorkflowRun.status).where(WorkflowRun.id == job.run_id))
+            == RunStatus.QUEUED
+        )
         raise RuntimeError("failed outbox insert")
 
     event.listen(Job, "before_insert", reject)
@@ -70,6 +82,24 @@ async def test_run_and_job_roll_back_together(sessions):
     async with sessions() as db:
         assert await db.scalar(select(WorkflowRun)) is None
         assert await db.scalar(select(Job)) is None
+
+    engine = sessions.kw["bind"].sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        run_id = await submit(sessions)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert writes == [("INSERT", "workflow_runs"), ("INSERT", "workflow_outbox")]
+    async with sessions() as db:
+        run = await db.get(WorkflowRun, run_id)
+        job = (await db.scalars(select(Job))).one()
+        assert run.user_id == "owner" and run.status == RunStatus.QUEUED
+        assert job.run_id == run.id and job.state == "pending"
+        assert job.priority == 10 - run.priority
+
+
+async def test_submission_is_atomic_and_requires_only_two_inserts(sessions):
+    await check_submission_boundary(sessions)
 
 
 async def test_request_key_is_never_queued(sessions):
@@ -200,3 +230,15 @@ async def test_postgres_recovery_and_concurrent_publishers():
         )
         assert sum(batches) == send.call_count == 6
         assert len({call.kwargs["job_id"] for call in send.call_args_list}) == 6
+
+
+@pytest.mark.skipif(
+    os.getenv("RUN_POSTGRES_TESTS") != "1", reason="Starts an isolated PostgreSQL cluster"
+)
+async def test_postgres_submission_is_atomic_and_requires_only_two_inserts():
+    pytest.importorskip("pgserver")
+    from benchmarks.reliability.postgres import temporary_postgres
+
+    async with temporary_postgres() as engine:
+        sessions = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+        await check_submission_boundary(sessions)

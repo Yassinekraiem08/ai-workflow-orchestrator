@@ -23,7 +23,8 @@ def enqueue(db: AsyncSession, run: WorkflowRun, action_id: str | None = None) ->
     db.add(
         Job(
             job_id=uuid4().hex,
-            run_id=run.id,
+            # Let the ORM insert a new run in its final queued state before this job.
+            run=run,
             priority=10 - run.priority,
             created_at=now,
             available_at=now,
